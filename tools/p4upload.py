@@ -74,8 +74,10 @@ def main():
         for i in range(0, len(lines), 16):
             group = lines[i:i + 16]
             b.send(b'\r'.join(group) + b'\r')
-            if len(group) == 16:
-                b.read_until(rb'#', 10)   # flow control: the BIOS acknowledges 16 lines
+            # flow control: the BIOS acknowledges every 16 lines, except after the last
+            # line (it has all the bytes then and answers OK at once)
+            if len(group) == 16 and i + 16 < len(lines):
+                b.read_until(rb'#', 10)
         m = b.read_until(rb'(OK [0-9a-f]{8}|ERR [^\r\n]*)', 60 + len(data) / 20000)
         reply = m.group(1).decode()
         want = '%08x' % (zlib.crc32(data) & 0xFFFFFFFF)
