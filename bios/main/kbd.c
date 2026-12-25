@@ -24,9 +24,23 @@
 static volatile uint8_t s_mods;
 static volatile bool s_caps, s_num = true, s_scroll;
 
+static volatile uint32_t s_typ_delay = 500, s_typ_period = 33;   /* typematic, ms */
+
 static void leds_update(void)
 {
 	usb_hid_set_leds((s_num ? 1 : 0) | (s_caps ? 2 : 0) | (s_scroll ? 4 : 0));
+}
+
+void kbd_set_typematic(int delay_ms, int period_ms)
+{
+	s_typ_delay = delay_ms;
+	s_typ_period = period_ms;
+}
+
+void kbd_set_numlock(bool on)
+{
+	s_num = on;
+	leds_update();
 }
 static volatile int s_layout = 2;   /* 0 = IT, 1 = US, 2 = UK */
 static const char *const s_names[] = { "IT", "US", "UK" };
@@ -209,7 +223,7 @@ static void key_event(const hid_ev_t *ev)
 		kbdlog_add('P', kb, 2);
 	}
 	s_repeat_key = u;
-	s_repeat_at = xTaskGetTickCount() + pdMS_TO_TICKS(500);
+	s_repeat_at = xTaskGetTickCount() + pdMS_TO_TICKS(s_typ_delay);
 	xTaskNotifyGive(s_repeat_task);
 }
 
@@ -230,7 +244,7 @@ static void repeat_task(void *arg)
 				con_push_key_nowait(k);
 				s_repeats++;
 			}
-			s_repeat_at = xTaskGetTickCount() + pdMS_TO_TICKS(33);
+			s_repeat_at = xTaskGetTickCount() + pdMS_TO_TICKS(s_typ_period);
 		}
 	}
 }

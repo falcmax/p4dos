@@ -1,8 +1,9 @@
 /*
  * P4-DOS KERNEL.ELF: the command interpreter (the COMMAND.COM of P4-DOS).
  *
- * Loaded by the BIOS from \P4DOS\KERNEL.ELF on C: or D:. Runs AUTOEXEC.BAT from the boot
- * drive's root, then reads commands. Internal commands are below; anything else is run as
+ * Loaded by the BIOS from \P4DOS\KERNEL.ELF on C: or D:. Runs CONFIG.SYS and AUTOEXEC.BAT
+ * from the boot drive's root (unless the BIOS says P4BOOT=CLEAN: F5 at the POST, or Startup
+ * Files disabled in Setup; P4BOOT=STEP, F8, asks for each line), then reads commands. Internal commands are below; anything else is run as
  * a program (.ELF, looked up in the current directory and along PATH) or a batch file (.BAT).
  */
 #include <stdio.h>
@@ -14,7 +15,7 @@
 
 P4DOS_PROGRAM(64 * 1024, P4DOS_PROG_SYSTEM);
 
-#define OS_VERSION "0.1"
+#define OS_VERSION "0.2"
 #define API p4dos_api
 #define MAX_ARGS 32
 #define LINE 128
@@ -1011,6 +1012,117 @@ static void show_prompt(void)
 	fflush(stdout);
 }
 
+/* ---------------- CONFIG.SYS ---------------- */
+
+static int s_step;              /* F8 at the POST: confirm each line */
+static char s_shell[LINE];      /* SHELL= : run instead of the built-in prompt */
+
+static int ask_yn(const char *what)
+{
+	printf("%s [Y,N]?", what);
+	fflush(stdout);
+	for (;;) {
+		int k = API->con_getkey();
+		if (k == 'y' || k == 'Y' || k == P4DOS_KEY_ENTER) {
+			printf("Y\n");
+			return 1;
+		}
+		if (k == 'n' || k == 'N' || k == P4DOS_KEY_ESC) {
+			printf("N\n");
+			return 0;
+		}
+	}
+}
+
+/*
+ * Directives (case does not matter, "name=value" or "name value"):
+ *   REM text, ; text          comments
+ *   SET name=value            environment variable
+ *   PATH=..., PROMPT=...      the same as SET PATH=..., SET PROMPT=...
+ *   KEYB=UK|IT|US             keyboard layout
+ *   INSTALL=program [args]    runs a program now
+ *   SHELL=program [args]      runs that program instead of the P4-DOS prompt
+ * FILES, BUFFERS, STACKS, FCBS, LASTDRIVE, DOS and BREAK from an MS-DOS CONFIG.SYS are
+ * accepted and ignored; DEVICE and DEVICEHIGH are reported as not supported.
+ */
+static void config_line(char *l, int n)
+{
+	while (*l == ' ' || *l == '\t')
+		l++;
+	size_t len = strlen(l);
+	while (len && (l[len - 1] == ' ' || l[len - 1] == '\t'))
+		l[--len] = 0;
+	if (!*l || *l == ';' || *l == '[')
+		return;
+	if (!strncasecmp(l, "REM", 3) && (!l[3] || l[3] == ' ' || l[3] == '\t'))
+		return;
+	/* the directive's name, then '=' or blanks, then the value */
+	char name[16];
+	int i = 0;
+	while (l[i] && l[i] != '=' && l[i] != ' ' && l[i] != '\t' && i < (int)sizeof(name) - 1) {
+		name[i] = toupper((unsigned char)l[i]);
+		i++;
+	}
+	name[i] = 0;
+	char *v = l + i;
+	while (*v == ' ' || *v == '\t')
+		v++;
+	if (*v == '=')
+		v++;
+	while (*v == ' ' || *v == '\t')
+		v++;
+
+	if (s_step) {
+		if (!ask_yn(l))
+			return;
+	}
+	if (!strcmp(name, "SET")) {
+		if (!strchr(v, '=') || cmd_set(v))
+			printf("Error in CONFIG.SYS line %d\n", n);
+	} else if (!strcmp(name, "PATH") || !strcmp(name, "PROMPT")) {
+		if (API->env_set(name, v) < 0)
+			printf("Error in CONFIG.SYS line %d\n", n);
+	} else if (!strcmp(name, "KEYB")) {
+		if (API->kbd_layout(v) < 0)
+			printf("Invalid keyboard code in CONFIG.SYS line %d\n", n);
+	} else if (!strcmp(name, "INSTALL")) {
+		char buf[LINE];
+		char *av[MAX_ARGS];
+		snprintf(buf, sizeof(buf), "%s", v);
+		if (split_args(buf, av) > 0) {
+			int ac = 0;
+			while (av[ac])
+				ac++;
+			run_external(ac, av);
+		}
+	} else if (!strcmp(name, "SHELL")) {
+		snprintf(s_shell, sizeof(s_shell), "%s", v);
+	} else if (!strcmp(name, "FILES") || !strcmp(name, "BUFFERS") || !strcmp(name, "STACKS") ||
+	           !strcmp(name, "FCBS") || !strcmp(name, "LASTDRIVE") || !strcmp(name, "DOS") ||
+	           !strcmp(name, "BREAK")) {
+		/* MS-DOS settings with no meaning here */
+	} else if (!strcmp(name, "DEVICE") || !strcmp(name, "DEVICEHIGH")) {
+		printf("Device drivers are not supported: CONFIG.SYS line %d ignored\n", n);
+	} else {
+		printf("Unrecognized command in CONFIG.SYS\nError in CONFIG.SYS line %d\n", n);
+	}
+}
+
+static void run_config(const char *path)
+{
+	FILE *f = fopen(path, "r");
+	if (!f)
+		return;
+	char line[LINE * 2];
+	int n = 0;
+	while (fgets(line, sizeof(line), f)) {
+		n++;
+		line[strcspn(line, "\r\n")] = 0;
+		config_line(line, n);
+	}
+	fclose(f);
+}
+
 int main(int argc, char **argv)
 {
 	(void)argc;
@@ -1023,14 +1135,36 @@ int main(int argc, char **argv)
 	attr(P4DOS_ATTR(P4DOS_LIGHTGRAY, P4DOS_BLACK));
 	printf("  -  type HELP for the list of commands\n\n");
 
-	/* AUTOEXEC.BAT on the boot drive */
-	char autoexec[32];
-	snprintf(autoexec, sizeof(autoexec), "%c:\\AUTOEXEC.BAT", si.boot_drive ? si.boot_drive : 'C');
+	/* CONFIG.SYS and AUTOEXEC.BAT on the boot drive */
+	const char drv = si.boot_drive ? si.boot_drive : 'C';
+	const char *mode = API->env_get("P4BOOT");
+	const int clean = mode && !strcasecmp(mode, "CLEAN");
+	s_step = mode && !strcasecmp(mode, "STEP");
+	if (clean)
+		printf("P4-DOS is bypassing your CONFIG.SYS and AUTOEXEC.BAT files.\n\n");
+	else if (s_step)
+		printf("P4-DOS will prompt you to confirm each CONFIG.SYS command.\n\n");
+	char path[32];
 	p4dos_stat_t st = { .size = sizeof(st) };
-	if (API->f_stat(autoexec, &st) == 0) {
-		char *av[] = { autoexec, NULL };
-		run_batch(autoexec, 1, av);
+	snprintf(path, sizeof(path), "%c:\\CONFIG.SYS", drv);
+	if (!clean && API->f_stat(path, &st) == 0)
+		run_config(path);
+	snprintf(path, sizeof(path), "%c:\\AUTOEXEC.BAT", drv);
+	if (!clean && API->f_stat(path, &st) == 0 && (!s_step || ask_yn("Process AUTOEXEC.BAT"))) {
+		char *av[] = { path, NULL };
+		run_batch(path, 1, av);
 		s_echo = 1;
+	}
+	s_step = 0;
+
+	/* SHELL= in CONFIG.SYS: that program instead of the built-in prompt */
+	if (s_shell[0]) {
+		char *av[MAX_ARGS];
+		int ac = split_args(s_shell, av);
+		if (ac > 0) {
+			run_external(ac, av);
+			printf("\nThe shell has ended; back to the P4-DOS prompt.\n");
+		}
 	}
 
 	char line[LINE];

@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include "p4dos.h"
 
-#define BIOS_VERSION   "0.1"
+#define BIOS_VERSION   "0.2"
 #define BIOS_BOARD     "Olimex ESP32-P4-PC"
 
 /* ---- console.c: HDMI 80x25 text + serial mirror ---- */
@@ -34,12 +34,36 @@ void con_cursor(int visible);
 int con_readline(char *buf, int max);
 void con_serial_echo(bool on);              /* false: screen output not mirrored to serial */
 void con_serial_raw(const char *s, int n);  /* serial only, not shown on screen */
+void con_putcells(int x, int y, const char *s, int n, uint8_t attr);   /* no cursor move, no scroll */
+void con_attr_rect(int x, int y, int w, int h, uint8_t attr);          /* recolour, text kept */
 
 /* ---- kbd.c: USB keyboard (TinyUSB host task) ---- */
 void kbd_init(void);                        /* also starts the USB host */
 int kbd_set_layout(const char *name);
 const char *kbd_layout_name(void);
 void kbd_stats(void);
+void kbd_set_typematic(int delay_ms, int period_ms);
+void kbd_set_numlock(bool on);
+
+/* ---- setup.c: BIOS settings (NVS) and the SETUP screen ---- */
+typedef struct {
+	uint8_t version;
+	uint8_t boot_order;     /* 0 C: then D:, 1 D: then C:, 2 C: only, 3 D: only */
+	uint8_t post_wait;      /* index into the POST key wait choices */
+	uint8_t usb_wait;       /* index into the USB drive detection choices */
+	uint8_t quick_boot;     /* 1: skip the memory test */
+	uint8_t startup_files;  /* 1: the kernel runs CONFIG.SYS and AUTOEXEC.BAT */
+	uint8_t numlock;        /* 1: Num Lock on at boot */
+	uint8_t typ_delay;      /* index: 250, 500, 750, 1000 ms */
+	uint8_t typ_rate;       /* index: 30, 20, 15, 10 characters per second */
+	uint8_t show_log;       /* 1: verbose POST (IDF warnings shown) - reserved */
+} bios_setup_t;
+extern bios_setup_t g_setup;
+void setup_load(void);                      /* NVS -> g_setup, defaults if missing */
+void setup_apply(void);                     /* keyboard settings from g_setup */
+uint32_t setup_post_wait_ms(void);
+uint32_t setup_usb_wait_ms(void);
+void setup_run(void);                       /* the full-screen SETUP utility */
 
 /* ---- disk.c: C: microSD, D: USB drive ---- */
 void disk_init(void);

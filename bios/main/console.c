@@ -117,7 +117,13 @@ static void ser_char(uint8_t c)
 		ser_put((const char *)&c, 1);
 		return;
 	}
-	uint16_t u = c >= 0x80 ? s_cp437[c - 0x80] : (c == 0x15 ? 0x00A7 : (c == 0x14 ? 0x00B6 : '?'));
+	/* CP437 graphics below 0x20 that full-screen programs use: arrows, triangles, paragraph */
+	static const uint16_t low[32] = {
+		' ', 0x263A, 0x263B, 0x2665, 0x2666, 0x2663, 0x2660, 0x2022, 0x25D8, 0x25CB, 0x25D9, 0x2642,
+		0x2640, 0x266A, 0x266B, 0x263C, 0x25BA, 0x25C4, 0x2195, 0x203C, 0x00B6, 0x00A7, 0x25AC, 0x21A8,
+		0x2191, 0x2193, 0x2192, 0x2190, 0x221F, 0x2194, 0x25B2, 0x25BC,
+	};
+	uint16_t u = c >= 0x80 ? s_cp437[c - 0x80] : low[c];
 	char b[3];
 	if (u < 0x800) {
 		b[0] = 0xC0 | (u >> 6);
@@ -269,6 +275,67 @@ void con_gotoxy(int x, int y)
 	int n = snprintf(buf, sizeof(buf), "\x1b[%d;%dH", y + 1, x + 1);
 	ser_put(buf, n);
 	ser_flush();
+	xSemaphoreGiveRecursive(s_lock);
+}
+
+/* Full-screen output: cells written in place, the cursor neither moved nor scrolled. */
+static void ser_goto(int x, int y)
+{
+	char buf[16];
+	int n = snprintf(buf, sizeof(buf), "\x1b[%d;%dH", y + 1, x + 1);
+	ser_put(buf, n);
+}
+
+void con_putcells(int x, int y, const char *s, int n, uint8_t attr)
+{
+	if (y < 0 || y >= ROWS || x >= COLS)
+		return;
+	if (x < 0) {
+		s -= x;
+		n += x;
+		x = 0;
+	}
+	if (n > COLS - x)
+		n = COLS - x;
+	if (n <= 0)
+		return;
+	xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+	memcpy(&s_chr[y][x], s, n);
+	memset(&s_att[y][x], attr, n);
+	mark(y);
+	if (s_serial_echo) {
+		ser_goto(x, y);
+		ser_attr(attr);
+		for (int i = 0; i < n; i++)
+			ser_char((uint8_t)s[i]);
+		ser_goto(s_x, s_y);
+		ser_flush();
+	}
+	xSemaphoreGiveRecursive(s_lock);
+}
+
+void con_attr_rect(int x, int y, int w, int h, uint8_t attr)
+{
+	xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+	for (int r = y; r < y + h; r++) {
+		if (r < 0 || r >= ROWS)
+			continue;
+		int x0 = x < 0 ? 0 : x, x1 = x + w > COLS ? COLS : x + w;
+		if (x0 >= x1)
+			continue;
+		memset(&s_att[r][x0], attr, x1 - x0);
+		mark(r);
+		if (s_serial_echo) {
+			ser_goto(x0, r);
+			ser_attr(attr);
+			for (int c = x0; c < x1; c++)
+				ser_char(s_chr[r][c]);
+		}
+	}
+	if (s_serial_echo) {
+		ser_goto(s_x, s_y);
+		ser_flush();
+	}
 	xSemaphoreGiveRecursive(s_lock);
 }
 

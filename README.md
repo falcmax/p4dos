@@ -15,8 +15,25 @@ Al reset il BIOS cerca `\P4DOS\KERNEL.ELF` su C:, poi su D:. ESC durante il POST
 ```
 \P4DOS\KERNEL.ELF     sistema
 \P4DOS\BIN\*.ELF      comandi esterni (nel PATH)
+\CONFIG.SYS           letto all'avvio, prima di AUTOEXEC.BAT
 \AUTOEXEC.BAT         eseguito all'avvio
 ```
+
+## Avvio, SETUP e CONFIG.SYS
+
+Durante il POST: **CANC** (o F2) apre il SETUP del BIOS, **ESC** il monitor del BIOS,
+**F5** salta CONFIG.SYS e AUTOEXEC.BAT, **F8** chiede conferma riga per riga.
+
+Il SETUP (anche con `SETUP` dal monitor) ha quattro pagine: **Main** (data, ora,
+informazioni sul sistema), **Boot** (ordine dei dischi, attesa tasti, attesa chiavetta USB,
+Quick Boot, file di avvio), **Keyboard** (layout, Num Lock, ritardo e velocità di
+ripetizione), **Exit**. Tasti: frecce, Tab, Invio, +/-, F1, F9 valori predefiniti, F10 salva
+ed esci, Esc esci senza salvare. Le impostazioni stanno nella NVS (`bios`/`setup`).
+
+Direttive di CONFIG.SYS: `REM`/`;`, `SET nome=valore`, `PATH=`, `PROMPT=`, `KEYB=UK|IT|US`,
+`INSTALL=programma [argomenti]` (lo esegue subito), `SHELL=programma [argomenti]` (al posto
+del prompt di P4-DOS). `FILES`, `BUFFERS`, `STACKS`, `FCBS`, `LASTDRIVE`, `DOS`, `BREAK` di un
+CONFIG.SYS MS-DOS sono accettate e ignorate; `DEVICE` è segnalata come non supportata.
 
 ## Formato dei programmi
 
@@ -51,7 +68,7 @@ $PY -I tools/p4upload.py COM7 build/KERNEL.ELF 'C:\P4DOS\KERNEL.ELF' build/HELLO
 
 In alternativa si copiano i file sulla SD o sulla chiavetta dal PC.
 
-## Limiti della v0.1
+## Limiti
 
 - un crash di un programma riavvia la scheda (protezione U-mode/PMP: fase successiva);
 - newlib-nano: `printf` senza `%lld`/`%llu`; `opendir` della libc non disponibile (usare `p4dos_api->d_open`);

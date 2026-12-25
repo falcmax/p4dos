@@ -133,6 +133,7 @@ void monitor_run(void)
 			         "  DEL file          delete a file\n"
 			         "  RECV path size    receive a file (base64) over the serial port\n"
 			         "  KEYB UK|IT|US     keyboard layout\n"
+			         "  SETUP             BIOS setup utility\n"
 			         "  KBDINFO           keyboard / USB statistics\n"
 			         "  REBOOT            restart the board\n");
 		} else if (!strcasecmp(c, "boot")) {
@@ -165,6 +166,8 @@ void monitor_run(void)
 				con_printf("[exit code %d]\n", r);
 		} else if (!strcasecmp(c, "kbdinfo")) {
 			kbd_stats();
+		} else if (!strcasecmp(c, "setup")) {
+			setup_run();
 		} else if (!strcasecmp(c, "keyb") && argc > 1) {
 			if (kbd_set_layout(argv[1]) < 0)
 				con_puts("Layouts: UK, IT, US\n");

@@ -2,6 +2,7 @@
  * P4-DOS program startup. The loader has already copied and relocated the image and
  * zeroed .bss; this keeps the API pointer, runs the constructors, then main().
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include "p4dos.h"
 
@@ -26,6 +27,9 @@ int _start(const p4dos_api_t *api, int argc, char **argv)
 	p4dos_api = api;
 	if (api->magic != P4DOS_API_MAGIC)
 		return 255;
+	/* stdout unbuffered: text reaches the console before a following con_setattr() or
+	 * con_gotoxy() (newlib still makes one write per printf) */
+	setvbuf(stdout, NULL, _IONBF, 0);
 	__libc_init_array();
 	exit(main(argc, argv));
 }

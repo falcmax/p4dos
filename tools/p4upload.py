@@ -60,7 +60,7 @@ def main():
 
     b = Board(port)
     print('waiting for the BIOS POST...')
-    b.read_until(rb'Press ESC', 30)
+    b.read_until(rb'ESC for the BIOS monitor', 30)   # the POST's key prompt
     b.send(b'\x1b')
     b.read_until(rb'MON [^>]*> ', 10)
     for local, remote in pairs:

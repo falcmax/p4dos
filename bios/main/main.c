@@ -86,46 +86,64 @@ void app_main(void)
 		nvs_flash_init();
 	}
 	esp_log_level_set("*", ESP_LOG_WARN);
+	setup_load();
 
 	con_init();
 	con_clear();
 	banner();
-	post_memory();
+	if (g_setup.quick_boot)
+		con_puts("  Memory test:  skipped (Quick Boot)\n");
+	else
+		post_memory();
 
 	dosfs_init();
 	loader_init();
 	disk_init();
 	kbd_init();
+	setup_apply();
 	con_printf("  Video:        HDMI 1280x720, text 80x25 %s\n", con_hdmi_ok() ? "" : "(not available)");
 	con_puts("  Keyboard:     USB (layout ");
 	con_puts(kbd_layout_name());
 	con_puts("), serial console on USB-C\n");
 	show_drive('C', "microSD");
-	con_puts("  Detecting USB drives...\r");
-	disk_wait_usb(2500);
+	if (setup_usb_wait_ms()) {
+		con_puts("  Detecting USB drives...\r");
+		disk_wait_usb(setup_usb_wait_ms());
+	}
 	show_drive('D', "USB drive");
 
-	con_puts("\n  Press ESC for the BIOS monitor\r");
-	bool monitor = false;
-	for (int i = 0; i < 10; i++) {
+	con_puts("\n  Press DEL to enter SETUP, ESC for the BIOS monitor, F5/F8 for startup options\r");
+	bool monitor = false, setup = false;
+	const char *bootmode = g_setup.startup_files ? NULL : "CLEAN";
+	const uint32_t wait = setup_post_wait_ms();
+	for (uint32_t t = 0; t < wait && !monitor && !setup; t += 100) {
 		int k = con_getkey_timeout(100);
-		if (k == P4DOS_KEY_ESC || k == P4DOS_KEY_F2) {
+		if (k == P4DOS_KEY_DEL || k == P4DOS_KEY_F2)
+			setup = true;
+		else if (k == P4DOS_KEY_ESC)
 			monitor = true;
+		else if (k == P4DOS_KEY_F5 || k == P4DOS_KEY_F8) {
+			bootmode = k == P4DOS_KEY_F5 ? "CLEAN" : "STEP";
 			break;
 		}
 	}
-	con_puts("                                \r");
+	con_puts("                                                                               \r");
+	if (setup)
+		setup_run();   /* returns when left without saving (saving restarts) */
+	if (bootmode)
+		env_set("P4BOOT", bootmode);   /* read by the kernel: CONFIG.SYS / AUTOEXEC.BAT */
 
 	for (;;) {
 		if (monitor) {
 			monitor_run();
 			monitor = false;
 		}
+		/* boot order from Setup */
+		static const char order[4][3] = { "CD", "DC", "C", "D" };
 		int boot = 0;
-		if (has_system('C'))
-			boot = 'C';
-		else if (has_system('D'))
-			boot = 'D';
+		for (const char *o = order[g_setup.boot_order]; *o && !boot; o++)
+			if (has_system(*o))
+				boot = *o;
 		if (!boot) {
 			con_puts("\nNon-System disk or disk error\nReplace and press any key when ready (ESC: monitor)\n");
 			int k = con_getkey();
