@@ -1,8 +1,11 @@
 /*
- * P4-DOS console: 80x25 text in code page 437 on HDMI (1280x720, cells 16x28: the VGA 8x16
- * font, rows 1-14 drawn twice as tall and twice as wide), mirrored on the USB serial port
+ * P4-DOS console: text in code page 437 on HDMI 1280x720, mirrored on the USB serial port
  * (COM7) with ANSI colours and UTF-8, and a key queue fed by the USB keyboard and the serial
  * port (ANSI escape sequences and UTF-8 translated to P4-DOS key codes).
+ *
+ * Text modes (con_set_mode): 0 80x25, cells 16x28 (the VGA 8x16 font, rows 1-14 drawn twice as
+ * tall and twice as wide); 1 160x45, the 8x16 font as it is; 2 160x60, an 8x12 font; 3 160x80,
+ * an 8x8 font in 8x9 cells (a blank row between text rows).
  */
 #include <stdio.h>
 #include <stdarg.h>
@@ -21,27 +24,36 @@
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "font_8x16.h"
+#include "font_8x8.h"
 #include "bios.h"
 #include "usb_hid.h"
 
 static const char *TAG = "console";
 
-#define COLS        80
-#define ROWS        25
+#define MAX_COLS    160
+#define MAX_ROWS    90
 #define SCR_W       1280
 #define SCR_H       720
-#define CELL_W      16
-#define CELL_H      28
-#define TOP         ((SCR_H - ROWS * CELL_H) / 2)
 #define BPP         3
+
+typedef struct { uint8_t cols, rows, cell_w, cell_h, font_h; const uint8_t *font; } con_mode_t;
+static const con_mode_t s_modes[CON_MODES] = {
+	{ 80, 25, 16, 28, 16, fontdata_8x16 },
+	{ 160, 45, 8, 16, 16, fontdata_8x16 },
+	{ 160, 60, 8, 12, 12, fontdata_8x12 },
+	{ 160, 80, 8, 9, 8, fontdata_8x8 },
+};
+static int s_mode;
+static int COLS = 80, ROWS = 25, CELL_W = 16, CELL_H = 28, TOP = (SCR_H - 25 * 28) / 2;
 #define ROW_BYTES   (SCR_W * BPP * CELL_H)
 
-static uint8_t s_chr[ROWS][COLS];
-static uint8_t s_att[ROWS][COLS];
+static uint8_t (*s_chr)[MAX_COLS];   /* PSRAM, MAX_ROWS rows */
+static uint8_t (*s_att)[MAX_COLS];
+static SemaphoreHandle_t s_render_lock;   /* the render task against a mode change */
 static int s_x, s_y;
 static uint8_t s_attr = P4DOS_ATTR(P4DOS_LIGHTGRAY, P4DOS_BLACK);
 static volatile bool s_cursor_on = true;
-static volatile uint32_t s_dirty;
+static uint32_t s_dirty[3];   /* a bit per row */
 static SemaphoreHandle_t s_lock;
 static QueueHandle_t s_keys;
 static uint8_t *s_fb;
@@ -141,16 +153,22 @@ static void ser_char(uint8_t c)
 
 static inline void mark(int row)
 {
-	__atomic_or_fetch(&s_dirty, 1u << row, __ATOMIC_RELAXED);
+	__atomic_or_fetch(&s_dirty[row >> 5], 1u << (row & 31), __ATOMIC_RELAXED);
+}
+
+static void mark_all(void)
+{
+	for (int i = 0; i < 3; i++)
+		__atomic_store_n(&s_dirty[i], 0xFFFFFFFFu, __ATOMIC_RELAXED);
 }
 
 static void scroll_up(void)
 {
-	memmove(s_chr[0], s_chr[1], (ROWS - 1) * COLS);
-	memmove(s_att[0], s_att[1], (ROWS - 1) * COLS);
+	memmove(s_chr[0], s_chr[1], (size_t)(ROWS - 1) * MAX_COLS);
+	memmove(s_att[0], s_att[1], (size_t)(ROWS - 1) * MAX_COLS);
 	memset(s_chr[ROWS - 1], ' ', COLS);
 	memset(s_att[ROWS - 1], s_attr, COLS);
-	__atomic_store_n(&s_dirty, (1u << ROWS) - 1, __ATOMIC_RELAXED);
+	mark_all();
 }
 
 static void newline(void)
@@ -249,10 +267,10 @@ void con_printf(const char *fmt, ...)
 void con_clear(void)
 {
 	xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
-	memset(s_chr, ' ', sizeof(s_chr));
-	memset(s_att, s_attr, sizeof(s_att));
+	memset(s_chr, ' ', (size_t)MAX_ROWS * MAX_COLS);
+	memset(s_att, s_attr, (size_t)MAX_ROWS * MAX_COLS);
 	s_x = s_y = 0;
-	__atomic_store_n(&s_dirty, (1u << ROWS) - 1, __ATOMIC_RELAXED);
+	mark_all();
 	s_serial_attr = 0xFF;
 	ser_attr(s_attr);
 	ser_put("\x1b[2J\x1b[H", 7);
@@ -354,6 +372,38 @@ void con_size(int *cols, int *rows)
 	if (rows) *rows = ROWS;
 }
 
+int con_get_mode(void) { return s_mode; }
+
+/* Text mode 0-2 (see the top of the file); the screen is cleared. */
+int con_set_mode(int mode)
+{
+	if (mode < 0 || mode >= CON_MODES)
+		return -1;
+	xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+	if (s_render_lock)
+		xSemaphoreTake(s_render_lock, portMAX_DELAY);
+	const con_mode_t *m = &s_modes[mode];
+	s_mode = mode;
+	COLS = m->cols;
+	ROWS = m->rows;
+	CELL_W = m->cell_w;
+	CELL_H = m->cell_h;
+	TOP = (SCR_H - ROWS * CELL_H) / 2;
+	if (s_fb) {
+		memset(s_fb, 0, SCR_W * SCR_H * BPP);
+		esp_cache_msync(s_fb, SCR_W * SCR_H * BPP, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+	}
+	if (s_render_lock)
+		xSemaphoreGive(s_render_lock);
+	/* a terminal that takes the xterm resize request follows the mode */
+	char buf[24];
+	int n = snprintf(buf, sizeof(buf), "\x1b[8;%d;%dt", ROWS, COLS);
+	ser_put(buf, n);
+	con_clear();
+	xSemaphoreGiveRecursive(s_lock);
+	return 0;
+}
+
 void con_cursor(int visible)
 {
 	s_cursor_on = visible != 0;
@@ -383,22 +433,41 @@ bool con_hdmi_ok(void)
 static void render_row(int r, bool show_cursor)
 {
 	uint8_t *base = s_fb + (size_t)(TOP + r * CELL_H) * SCR_W * BPP;
+	const int cur_x = show_cursor ? s_x : -1;
 	for (int col = 0; col < COLS; col++) {
 		const uint8_t ch = s_chr[r][col];
 		const uint8_t a = s_att[r][col];
 		const uint8_t *fg = s_pal[a & 15], *bg = s_pal[(a >> 4) & 7];
-		const uint8_t *glyph = &fontdata_8x16[ch * 16];
-		const bool cur = show_cursor && col == s_x;
-		for (int y = 0; y < CELL_H; y++) {
-			uint8_t bits = glyph[1 + (y >> 1)];
-			if (cur && y >= 24 && y <= 26)
-				bits = 0xFF;
-			uint8_t *p = base + ((size_t)y * SCR_W + col * CELL_W) * BPP;
-			for (int x = 0; x < 8; x++) {
-				const uint8_t *c = (bits & (0x80 >> x)) ? fg : bg;
-				p[0] = c[0]; p[1] = c[1]; p[2] = c[2];
-				p[3] = c[0]; p[4] = c[1]; p[5] = c[2];
-				p += 6;
+		const bool cur = col == cur_x;
+		if (s_mode == 0) {
+			const uint8_t *glyph = &fontdata_8x16[ch * 16];
+			for (int y = 0; y < CELL_H; y++) {
+				uint8_t bits = glyph[1 + (y >> 1)];
+				if (cur && y >= 24 && y <= 26)
+					bits = 0xFF;
+				uint8_t *p = base + ((size_t)y * SCR_W + col * CELL_W) * BPP;
+				for (int x = 0; x < 8; x++) {
+					const uint8_t *c = (bits & (0x80 >> x)) ? fg : bg;
+					p[0] = c[0]; p[1] = c[1]; p[2] = c[2];
+					p[3] = c[0]; p[4] = c[1]; p[5] = c[2];
+					p += 6;
+				}
+			}
+		} else {
+			/* 8 pixels wide, the font rows as they are, blank rows below the font */
+			const con_mode_t *m = &s_modes[s_mode];
+			const uint8_t *glyph = &m->font[ch * m->font_h];
+			const int cur_y1 = CELL_H == 16 ? 15 : CELL_H;   /* cursor: the two rows above */
+			for (int y = 0; y < CELL_H; y++) {
+				uint8_t bits = y < m->font_h ? glyph[y] : 0;
+				if (cur && y >= cur_y1 - 2 && y < cur_y1)
+					bits = 0xFF;
+				uint8_t *p = base + ((size_t)y * SCR_W + col * 8) * BPP;
+				for (int x = 0; x < 8; x++) {
+					const uint8_t *c = (bits & (0x80 >> x)) ? fg : bg;
+					p[0] = c[0]; p[1] = c[1]; p[2] = c[2];
+					p += 3;
+				}
 			}
 		}
 	}
@@ -423,14 +492,18 @@ static void render_task(void *arg)
 			blink = !blink;
 			mark(s_y);
 		}
-		uint32_t d = __atomic_exchange_n(&s_dirty, 0, __ATOMIC_RELAXED);
+		xSemaphoreTake(s_render_lock, portMAX_DELAY);
+		uint32_t d[3];
+		for (int i = 0; i < 3; i++)
+			d[i] = __atomic_exchange_n(&s_dirty[i], 0, __ATOMIC_RELAXED);
 		const int cy = s_y;
-		if (cursor_row >= 0 && cursor_row != cy)
-			d |= 1u << cursor_row;   /* erase the old cursor */
+		if (cursor_row >= 0 && cursor_row != cy && cursor_row < ROWS)
+			d[cursor_row >> 5] |= 1u << (cursor_row & 31);   /* erase the old cursor */
 		for (int r = 0; r < ROWS; r++)
-			if (d & (1u << r))
+			if (d[r >> 5] & (1u << (r & 31)))
 				render_row(r, s_cursor_on && blink && r == cy);
 		cursor_row = cy;
+		xSemaphoreGive(s_render_lock);
 	}
 }
 
@@ -722,8 +795,11 @@ void con_init(void)
 {
 	s_lock = xSemaphoreCreateRecursiveMutex();
 	s_keys = xQueueCreate(64, sizeof(int));
-	memset(s_chr, ' ', sizeof(s_chr));
-	memset(s_att, s_attr, sizeof(s_att));
+	s_render_lock = xSemaphoreCreateMutex();
+	s_chr = heap_caps_malloc((size_t)MAX_ROWS * MAX_COLS, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+	s_att = heap_caps_malloc((size_t)MAX_ROWS * MAX_COLS, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+	memset(s_chr, ' ', (size_t)MAX_ROWS * MAX_COLS);
+	memset(s_att, s_attr, (size_t)MAX_ROWS * MAX_COLS);
 
 	usb_serial_jtag_driver_config_t ucfg = { .tx_buffer_size = 4096, .rx_buffer_size = 4096 };
 	if (usb_serial_jtag_driver_install(&ucfg) == ESP_OK) {
@@ -746,7 +822,7 @@ void con_init(void)
 		memset(s_fb, 0, SCR_W * SCR_H * BPP);
 		esp_cache_msync(s_fb, SCR_W * SCR_H * BPP, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
 		s_hdmi = true;
-		s_dirty = (1u << ROWS) - 1;
+		mark_all();
 		/* core 1: away from the USB host interrupt on core 0 */
 		xTaskCreatePinnedToCore(render_task, "con_render", 3072, NULL, 4, NULL, 1);
 	} else {

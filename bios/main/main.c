@@ -101,10 +101,14 @@ void app_main(void)
 	disk_init();
 	kbd_init();
 	setup_apply();
+	net_init();
 	con_printf("  Video:        HDMI 1280x720, text 80x25 %s\n", con_hdmi_ok() ? "" : "(not available)");
 	con_puts("  Keyboard:     USB (layout ");
 	con_puts(kbd_layout_name());
 	con_puts("), serial console on USB-C\n");
+	if (g_setup.net_enable)
+		con_printf("  Network:      Ethernet, address from DHCP%s\n",
+		           g_setup.ssh_enable ? "; SSH/SFTP/SCP server" : "");
 	show_drive('C', "microSD");
 	if (setup_usb_wait_ms()) {
 		con_puts("  Detecting USB drives...\r");

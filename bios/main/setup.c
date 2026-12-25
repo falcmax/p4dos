@@ -19,6 +19,7 @@
 #include "esp_psram.h"
 #include "esp_flash.h"
 #include "nvs.h"
+#include "ssh_server.h"
 #include "bios.h"
 
 #define SETUP_VERSION 1
@@ -35,6 +36,9 @@ static const bios_setup_t s_defaults = {
 	.numlock = 1,
 	.typ_delay = 1,
 	.typ_rate = 0,
+	.net_enable = 1,
+	.ssh_enable = 1,
+	.video_mode = 0,
 };
 
 /* ---------------- choices ---------------- */
@@ -52,6 +56,7 @@ static const char *const c_rate[] = { "30 chars/s", "20 chars/s", "15 chars/s", 
 static const uint16_t v_rate[] = { 33, 50, 67, 100 };
 static const char *const c_layout[] = { "Italian (IT)", "US English (US)", "UK English (UK)" };
 static const char *const s_layout_code[] = { "IT", "US", "UK" };
+static const char *const c_vmode[] = { "80x25", "160x45", "160x60", "160x80" };
 
 #define N(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
@@ -64,9 +69,12 @@ static void sanitize(bios_setup_t *s)
 	if (s->usb_wait >= N(c_usb)) s->usb_wait = s_defaults.usb_wait;
 	if (s->typ_delay >= N(c_delay)) s->typ_delay = s_defaults.typ_delay;
 	if (s->typ_rate >= N(c_rate)) s->typ_rate = s_defaults.typ_rate;
+	if (s->video_mode >= N(c_vmode)) s->video_mode = s_defaults.video_mode;
 	s->quick_boot = !!s->quick_boot;
 	s->startup_files = !!s->startup_files;
 	s->numlock = !!s->numlock;
+	s->net_enable = !!s->net_enable;
+	s->ssh_enable = !!s->ssh_enable;
 }
 
 void setup_load(void)
@@ -74,9 +82,11 @@ void setup_load(void)
 	g_setup = s_defaults;
 	nvs_handle_t h;
 	if (nvs_open("bios", NVS_READONLY, &h) == ESP_OK) {
-		bios_setup_t s;
-		size_t len = sizeof(s);
-		if (nvs_get_blob(h, "setup", &s, &len) == ESP_OK && len == sizeof(s) && s.version == SETUP_VERSION) {
+		/* a shorter record (older BIOS) keeps the defaults of the fields added since */
+		bios_setup_t s = s_defaults;
+		size_t len = 0;
+		if (nvs_get_blob(h, "setup", NULL, &len) == ESP_OK && len >= 1 && len <= sizeof(s) &&
+		    nvs_get_blob(h, "setup", &s, &len) == ESP_OK && s.version == SETUP_VERSION) {
 			g_setup = s;
 			sanitize(&g_setup);
 		}
@@ -98,6 +108,8 @@ void setup_apply(void)
 {
 	kbd_set_typematic(v_delay[g_setup.typ_delay], v_rate[g_setup.typ_rate]);
 	kbd_set_numlock(g_setup.numlock);
+	if (con_get_mode() != g_setup.video_mode)
+		con_set_mode(g_setup.video_mode);
 }
 
 uint32_t setup_post_wait_ms(void) { return v_post[g_setup.post_wait]; }
@@ -201,7 +213,7 @@ static void i_flash(char *o, size_t m)
 }
 static void i_video(char *o, size_t m)
 {
-	snprintf(o, m, con_hdmi_ok() ? "HDMI 1280x720, text 80x25" : "Not available");
+	snprintf(o, m, con_hdmi_ok() ? "HDMI 1280x720" : "Not available");
 }
 static void drive(char *o, size_t m, int letter, const char *what)
 {
@@ -216,10 +228,43 @@ static void i_drive_d(char *o, size_t m) { drive(o, m, 'D', "USB"); }
 static void i_sysfile(char *o, size_t m) { snprintf(o, m, "\\P4DOS\\KERNEL.ELF"); }
 static void i_kbd(char *o, size_t m) { snprintf(o, m, "USB HID, boot protocol"); }
 
+static p4dos_net_info_t netinfo(void)
+{
+	p4dos_net_info_t ni = { .size = sizeof(ni) };
+	net_info(&ni);
+	return ni;
+}
+static void i_link(char *o, size_t m)
+{
+	p4dos_net_info_t ni = netinfo();
+	if (!(ni.flags & P4DOS_NET_ENABLED))
+		snprintf(o, m, g_setup.net_enable ? "Not available" : "Disabled");
+	else if (!(ni.flags & P4DOS_NET_LINK))
+		snprintf(o, m, "No cable");
+	else
+		snprintf(o, m, "%lu Mbps", (unsigned long)ni.speed_mbps);
+}
+static void i_ip(char *o, size_t m)
+{
+	p4dos_net_info_t ni = netinfo();
+	snprintf(o, m, "%s", ni.flags & P4DOS_NET_IP ? ni.ip : (ni.flags & P4DOS_NET_LINK ? "Waiting for DHCP" : "-"));
+}
+static void i_mask(char *o, size_t m) { p4dos_net_info_t ni = netinfo(); snprintf(o, m, "%s", ni.flags & P4DOS_NET_IP ? ni.netmask : "-"); }
+static void i_gw(char *o, size_t m) { p4dos_net_info_t ni = netinfo(); snprintf(o, m, "%s", ni.flags & P4DOS_NET_IP ? ni.gateway : "-"); }
+static void i_mac(char *o, size_t m) { p4dos_net_info_t ni = netinfo(); snprintf(o, m, "%s", ni.mac[0] ? ni.mac : "-"); }
+static void i_login(char *o, size_t m)
+{
+	p4dos_net_info_t ni = netinfo();
+	if (ni.flags & P4DOS_NET_SSH)
+		snprintf(o, m, "p4dos@%s, port 22", ni.ip);
+	else
+		snprintf(o, m, "Not running");
+}
+
 /* ---------------- pages ---------------- */
 
 typedef enum { IT_GAP, IT_GROUP, IT_INFO, IT_CHOICE, IT_DATE, IT_TIME, IT_ACTION } itype_t;
-enum { ACT_SAVE_EXIT = 1, ACT_DISCARD_EXIT, ACT_DISCARD, ACT_DEFAULTS };
+enum { ACT_SAVE_EXIT = 1, ACT_DISCARD_EXIT, ACT_DISCARD, ACT_DEFAULTS, ACT_PASSWORD };
 
 typedef struct {
 	itype_t type;
@@ -235,6 +280,7 @@ typedef struct {
 static bios_setup_t s_edit;     /* the values being edited */
 static uint8_t s_layout;        /* keyboard layout being edited (index into c_layout) */
 static int64_t s_tdelta;        /* edited date/time minus the clock, seconds */
+static char s_newpw[32];        /* SSH password typed in Setup, saved with the settings */
 static bool s_time_changed;
 
 #define CHOICE(lbl, field, ch, hlp) \
@@ -247,6 +293,10 @@ static const item_t p_main[] = {
 	  "power-off." },
 	{ .type = IT_TIME, .label = "System Time", .help = "Hours, minutes and seconds (24 hour clock).\n\nTab or Enter moves between the "
 	  "fields, + and - change the one shown." },
+	CHOICE("Text Mode", video_mode, c_vmode,
+	       "Columns and rows of the console on HDMI.\n\n80x25: large characters. 160x45: the VGA 8x16 "
+	       "font at its size. 160x60: an 8x12 font. 160x80: an 8x8 font, the smallest.\n\nMODE in P4-DOS changes it until the next reset. "
+	       "Setup itself is always 80x25."),
 	{ .type = IT_GAP },
 	{ .type = IT_GROUP, .label = "System Information" },
 	INFO("BIOS Version", i_version),
@@ -290,6 +340,24 @@ static const item_t p_kbd[] = {
 	INFO("Interface", i_kbd),
 };
 
+static const item_t p_net[] = {
+	CHOICE("Ethernet", net_enable, c_enable,
+	       "The Ethernet port, with an address from DHCP.\n\nDisabled saves about 50 KB of internal RAM."),
+	CHOICE("SSH File Server", ssh_enable, c_enable,
+	       "SFTP and SCP on port 22, user p4dos. The drives are /C and /D.\n\nFrom the PC:\nscp FILE "
+	       "p4dos@IP:/C/P4DOS/BIN/"),
+	{ .type = IT_ACTION, .label = "SSH Password", .help = "Sets the password of the user p4dos (until set: "
+	  "p4dos). It is saved with the settings.", .action = ACT_PASSWORD },
+	{ .type = IT_GAP },
+	{ .type = IT_GROUP, .label = "Network Status" },
+	INFO("Link", i_link),
+	INFO("IP Address", i_ip),
+	INFO("Netmask", i_mask),
+	INFO("Gateway", i_gw),
+	INFO("MAC Address", i_mac),
+	INFO("SSH Login", i_login),
+};
+
 static const item_t p_exit[] = {
 	{ .type = IT_ACTION, .label = "Save Changes and Exit", .help = "Saves the settings and restarts the system with them.", .action = ACT_SAVE_EXIT },
 	{ .type = IT_ACTION, .label = "Discard Changes and Exit", .help = "Leaves Setup without saving; the boot goes on.", .action = ACT_DISCARD_EXIT },
@@ -308,6 +376,7 @@ static const page_t s_pages[] = {
 	{ "Main", p_main, N(p_main) },
 	{ "Boot", p_boot, N(p_boot) },
 	{ "Keyboard", p_kbd, N(p_kbd) },
+	{ "Network", p_net, N(p_net) },
 	{ "Exit", p_exit, N(p_exit) },
 };
 #define NPAGES N(s_pages)
@@ -467,6 +536,13 @@ static void draw_page(void)
 			put(LX - 1, y, it->label, A_GROUP);
 			break;
 		case IT_ACTION:
+			if (it->action == ACT_PASSWORD) {   /* an action with a value, inside the list */
+				put(LX, y, it->label, sel ? A_VALUE : A_TEXT);
+				put(VX, y, "[", A_VALUE);
+				put(VX + 1, y, s_newpw[0] ? "Changed" : "Set...", sel ? A_SEL : A_VALUE);
+				put(VX + 1 + (s_newpw[0] ? 7 : 6), y, "]", A_VALUE);
+				break;
+			}
 			fill(LX - 1, y, 30, ' ', sel ? A_SEL : A_TEXT);
 			put(LX, y, it->label, sel ? A_SEL : A_VALUE);
 			break;
@@ -598,6 +674,36 @@ static bool confirm(const char *question)
 	}
 }
 
+/* a line of text typed in a dialog, shown as '*'; returns its length, or -1 on Esc */
+static int input_secret(const char *title, char *out, int max)
+{
+	const int w = 44, h = 7;
+	const int x = (80 - w) / 2, y = 8;
+	int n = 0;
+	box(x, y, w, h, true, A_POP);
+	shadow(x, y, w, h);
+	center(y, x, x + w, title, A_POP);
+	center(y + 5, x, x + w, "Enter: OK   Esc: cancel", A_POP);
+	for (;;) {
+		char shown[40];
+		memset(shown, '*', n);
+		shown[n] = 0;
+		fill(x + 4, y + 3, w - 8, ' ', A_POP_SEL);
+		put(x + 5, y + 3, shown, A_POP_SEL);
+		int k = con_getkey();
+		if (k == P4DOS_KEY_ESC)
+			return -1;
+		if (k == P4DOS_KEY_ENTER) {
+			out[n] = 0;
+			return n;
+		}
+		if (k == P4DOS_KEY_BACKSPACE && n > 0)
+			n--;
+		else if (k >= 0x20 && k < 0x7F && n < max - 1 && n < w - 11)
+			out[n++] = (char)k;
+	}
+}
+
 static void message(const char *text)
 {
 	const int w = (int)strlen(text) + 8;
@@ -647,6 +753,7 @@ static void load_edit(void)
 	s_layout = layout_index();
 	s_tdelta = 0;
 	s_time_changed = false;
+	s_newpw[0] = 0;
 }
 
 static void first_selectable(void)
@@ -679,7 +786,10 @@ static void save_and_restart(void)
 	if (s_layout != layout_index())
 		kbd_set_layout(s_layout_code[s_layout]);
 	g_setup = s_edit;
-	message(setup_save(&s_edit) ? "Settings saved. Restarting..." : "Cannot save the settings!");
+	bool ok = setup_save(&s_edit);
+	if (s_newpw[0] && ssh_server_set_password(s_newpw) != 0)
+		ok = false;
+	message(ok ? "Settings saved. Restarting..." : "Cannot save the settings!");
 	vTaskDelay(pdMS_TO_TICKS(1200));
 	esp_restart();
 }
@@ -687,6 +797,9 @@ static void save_and_restart(void)
 void setup_run(void)
 {
 	const uint8_t old_attr = con_getattr();
+	const int old_mode = con_get_mode();
+	if (old_mode != 0)
+		con_set_mode(0);
 	con_cursor(0);
 	con_flush_keys();
 	load_edit();
@@ -699,11 +812,11 @@ void setup_run(void)
 		const page_t *pg = &s_pages[s_page];
 		const item_t *it = &pg->items[s_sel];
 		if (k < 0) {
-			/* the clock goes on while Setup is shown */
-			if (s_page == 0)
-				for (int i = 0; i < pg->n; i++)
-					if (pg->items[i].type == IT_DATE || pg->items[i].type == IT_TIME)
-						draw_value(&pg->items[i], IY + i, i == s_sel);
+			/* the clock goes on while Setup is shown, the network status changes */
+			for (int i = 0; i < pg->n; i++)
+				if (pg->items[i].type == IT_DATE || pg->items[i].type == IT_TIME ||
+				    (pg->items[i].type == IT_INFO && pg == &s_pages[3]))
+					draw_value(&pg->items[i], IY + i, i == s_sel);
 			continue;
 		}
 		int change = 0;
@@ -773,6 +886,20 @@ void setup_run(void)
 						s_layout = 2;
 					}
 					break;
+				case ACT_PASSWORD: {
+					char a[32], b[32];
+					if (input_secret(" New SSH password ", a, sizeof(a)) > 0) {
+						redraw();
+						if (input_secret(" Type it again ", b, sizeof(b)) >= 0 && !strcmp(a, b))
+							snprintf(s_newpw, sizeof(s_newpw), "%s", a);
+						else {
+							redraw();
+							message("The two passwords differ: not changed");
+							con_getkey_timeout(1500);
+						}
+					}
+					break;
+				}
 				}
 				redraw();
 				continue;
@@ -813,5 +940,7 @@ void setup_run(void)
 out:
 	con_setattr(old_attr);
 	con_clear();
+	if (old_mode != 0)
+		con_set_mode(old_mode);
 	con_cursor(1);
 }

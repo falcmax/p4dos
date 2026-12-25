@@ -15,7 +15,7 @@
 
 P4DOS_PROGRAM(64 * 1024, P4DOS_PROG_SYSTEM);
 
-#define OS_VERSION "0.2"
+#define OS_VERSION "0.3"
 #define API p4dos_api
 #define MAX_ARGS 32
 #define LINE 128
@@ -683,6 +683,8 @@ static int cmd_help(void)
 	       "  DIR [path] [/W] [/P] [/A]  list files\n"
 	       "  ECHO [ON|OFF|text]    show text, or turn command echo on/off\n"
 	       "  EXIT                  leave the command interpreter\n"
+	       "  IPCONFIG              network address and SSH server\n"
+	       "  MODE [160x60]         text mode: 80x25, 160x45, 160x60, 160x80\n"
 	       "  KEYB [UK|IT|US]       keyboard layout\n"
 	       "  MD / MKDIR dir        make a directory\n"
 	       "  MEM                   show memory\n"
@@ -785,7 +787,7 @@ static int split_args(char *line, char **argv)
 }
 
 static const char *s_internal[] = {
-	"CD", "CHDIR", "CLS", "COPY", "DATE", "DEL", "ERASE", "DIR", "ECHO", "EXIT", "HELP", "KEYB",
+	"CD", "CHDIR", "CLS", "COPY", "DATE", "DEL", "ERASE", "DIR", "ECHO", "EXIT", "HELP", "IPCONFIG", "KEYB", "MODE",
 	"MD", "MKDIR", "MEM", "PATH", "PAUSE", "PROMPT", "REBOOT", "REM", "REN", "RENAME", "RD",
 	"RMDIR", "SET", "TIME", "TYPE", "VER", "VOL", NULL
 };
@@ -865,6 +867,54 @@ static int run_batch(const char *path, int argc, char **argv)
 }
 
 /* returns the command's exit status */
+
+/* MODE [CON] [COLS=c] [LINES=l] | MODE 160x60 | MODE 80: the console text mode */
+static const struct { int cols, rows; } s_modes[] = { { 80, 25 }, { 160, 45 }, { 160, 60 }, { 160, 80 } };
+
+static int cmd_mode(int argc, char **argv)
+{
+	int cols = 0, rows = 0;
+	for (int i = 1; i < argc; i++) {
+		const char *a = argv[i];
+		if (!strcasecmp(a, "CON") || !strcasecmp(a, "CON:"))
+			continue;
+		if (!strncasecmp(a, "COLS=", 5))
+			cols = atoi(a + 5);
+		else if (!strncasecmp(a, "LINES=", 6))
+			rows = atoi(a + 6);
+		else if (!strcasecmp(a, "CO80") || !strcasecmp(a, "BW80"))
+			cols = 80;
+		else if (a[0] >= '0' && a[0] <= '9') {
+			cols = atoi(a);
+			const char *x = strpbrk(a, "xX,");
+			if (x)
+				rows = atoi(x + 1);
+		} else {
+			printf("Invalid parameter - %s\n", a);
+			return 1;
+		}
+	}
+	if (API->con_mode == NULL) {
+		printf("The BIOS has no text modes\n");
+		return 1;
+	}
+	if (cols == 0 && rows == 0) {
+		int c, r;
+		API->con_size(&c, &r);
+		printf("\nStatus for device CON:\n----------------------\n    Columns=%d\n    Lines=%d\n\n", c, r);
+		printf("Modes: MODE 80x25, 160x45, 160x60, 160x80 (also MODE CON COLS=c LINES=l)\n");
+		return 0;
+	}
+	for (int m = 0; m < (int)(sizeof(s_modes) / sizeof(s_modes[0])); m++) {
+		if ((cols == 0 || cols == s_modes[m].cols) && (rows == 0 || rows == s_modes[m].rows)) {
+			API->con_mode(m);
+			return 0;
+		}
+	}
+	printf("Text mode not available: modes are 80x25, 160x45, 160x60, 160x80\n");
+	return 1;
+}
+
 static int execute(char *line)
 {
 	while (*line == ' ' || *line == '\t')
@@ -971,6 +1021,36 @@ static int execute(char *line)
 		printf("\n");
 		return 0;
 	}
+	if (!strcasecmp(c, "IPCONFIG")) {
+		p4dos_net_info_t ni = { .size = sizeof(ni) };
+		if (API->version < 2 || API->net_info(&ni) < 0) {
+			printf("The BIOS has no network support\n");
+			return 1;
+		}
+		printf("\nEthernet adapter:\n\n");
+		if (!(ni.flags & P4DOS_NET_ENABLED)) {
+			printf("   Disabled in the BIOS SETUP (Network page)\n");
+			return 1;
+		}
+		printf("   Physical address . . . : %s\n", ni.mac);
+		if (!(ni.flags & P4DOS_NET_LINK)) {
+			printf("   Media state  . . . . . : cable disconnected\n");
+			return 1;
+		}
+		printf("   Link speed . . . . . . : %lu Mbps\n", (unsigned long)ni.speed_mbps);
+		if (!(ni.flags & P4DOS_NET_IP)) {
+			printf("   IP address . . . . . . : waiting for DHCP\n");
+			return 1;
+		}
+		printf("   IP address . . . . . . : %s\n", ni.ip);
+		printf("   Subnet mask  . . . . . : %s\n", ni.netmask);
+		printf("   Default gateway  . . . : %s\n", ni.gateway);
+		if (ni.flags & P4DOS_NET_SSH)
+			printf("\n   SSH/SFTP/SCP server  . : p4dos@%s, port 22 (drives /C and /D)\n", ni.ip);
+		return 0;
+	}
+	if (!strcasecmp(c, "MODE"))
+		return cmd_mode(argc, argv);
 	if (!strcasecmp(c, "KEYB")) {
 		if (argc > 1 && API->kbd_layout(argv[1]) < 0) {
 			printf("Invalid keyboard code (UK, IT, US)\n");

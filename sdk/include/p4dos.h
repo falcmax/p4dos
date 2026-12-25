@@ -26,7 +26,7 @@ extern "C" {
 #endif
 
 #define P4DOS_API_MAGIC     0x41443450u   /* "P4DA" */
-#define P4DOS_API_VERSION   1
+#define P4DOS_API_VERSION   2   /* 2: net_info, con_mode */
 
 /* ---- ELF note identifying a P4-DOS program (section .note.p4dos) ---- */
 #define P4DOS_NOTE_NAME     "P4DOS"
@@ -172,6 +172,20 @@ typedef struct {
 	uint8_t month, day, hour, minute, second, weekday;   /* weekday 0 = Sunday */
 } p4dos_time_t;
 
+/* network state (net_info, API 2) */
+#define P4DOS_NET_ENABLED   0x01     /* Ethernet on in the BIOS SETUP */
+#define P4DOS_NET_LINK      0x02     /* cable connected */
+#define P4DOS_NET_IP        0x04     /* address from DHCP */
+#define P4DOS_NET_SSH       0x08     /* SSH/SFTP/SCP server running */
+typedef struct {
+	uint32_t size;           /* sizeof(p4dos_net_info_t) */
+	uint32_t flags;          /* P4DOS_NET_* */
+	uint32_t speed_mbps;     /* 10 or 100, 0 without link */
+	char ip[16], netmask[16], gateway[16];
+	char mac[18];            /* "aa:bb:cc:dd:ee:ff" */
+	uint32_t ssh_sessions;   /* SSH sessions ended since boot */
+} p4dos_net_info_t;
+
 typedef struct p4dos_api {
 	uint32_t magic;          /* P4DOS_API_MAGIC */
 	uint32_t version;        /* P4DOS_API_VERSION */
@@ -244,7 +258,20 @@ typedef struct p4dos_api {
 	/* ---- keyboard ---- */
 	int (*kbd_layout)(const char *name);                /* "IT" or "US" */
 	const char *(*kbd_layout_name)(void);
+
+	/* ---- network (API 2) ---- */
+	int (*net_info)(p4dos_net_info_t *info);
+
+	/* ---- console text mode (API 2) ---- */
+	/* mode P4DOS_MODE_*: set it (the screen is cleared); -1: only ask. Returns the mode now
+	 * in use, or -1 if mode is not valid. con_size gives the columns and rows. */
+	int (*con_mode)(int mode);
 } p4dos_api_t;
+
+#define P4DOS_MODE_80x25    0   /* 16x28 cells: the 8x16 font drawn large */
+#define P4DOS_MODE_160x45   1   /* the 8x16 font */
+#define P4DOS_MODE_160x60   2   /* an 8x12 font */
+#define P4DOS_MODE_160x80   3   /* an 8x8 font, cells 8x9 */
 
 /* Set by the SDK's crt0 before main() runs. */
 extern const p4dos_api_t *p4dos_api;

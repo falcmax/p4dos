@@ -158,6 +158,9 @@ static void clear_toggle_fn(void *p)
 static xfer_result_t wait_done(uint32_t timeout_ms, uint32_t *actual)
 {
 	if (xSemaphoreTake(s_done, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) {
+		extern void tuh_dwc2_dump(void);
+		ESP_LOGW(TAG, "transfer timeout ep %02X len %u", s_req.ep, s_req.len);
+		tuh_dwc2_dump();
 		call_in_usb_task(abort_fn);
 		xSemaphoreTake(s_done, 0);
 		return XFER_RESULT_TIMEOUT;

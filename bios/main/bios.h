@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include "p4dos.h"
 
-#define BIOS_VERSION   "0.2"
+#define BIOS_VERSION   "0.3"
 #define BIOS_BOARD     "Olimex ESP32-P4-PC"
 
 /* ---- console.c: HDMI 80x25 text + serial mirror ---- */
@@ -31,6 +31,9 @@ void con_setattr(uint8_t attr);
 uint8_t con_getattr(void);
 void con_size(int *cols, int *rows);
 void con_cursor(int visible);
+#define CON_MODES 4                         /* 0 80x25, 1 160x45 (8x16), 2 160x60 (8x12), 3 160x80 (8x8) */
+int con_set_mode(int mode);                 /* clears the screen; -1 if mode is not valid */
+int con_get_mode(void);
 int con_readline(char *buf, int max);
 void con_serial_echo(bool on);              /* false: screen output not mirrored to serial */
 void con_serial_raw(const char *s, int n);  /* serial only, not shown on screen */
@@ -56,7 +59,11 @@ typedef struct {
 	uint8_t numlock;        /* 1: Num Lock on at boot */
 	uint8_t typ_delay;      /* index: 250, 500, 750, 1000 ms */
 	uint8_t typ_rate;       /* index: 30, 20, 15, 10 characters per second */
-	uint8_t show_log;       /* 1: verbose POST (IDF warnings shown) - reserved */
+	uint8_t show_log;       /* reserved */
+	/* added in BIOS 0.3 (an older, shorter record keeps the defaults for these) */
+	uint8_t net_enable;     /* 1: Ethernet + DHCP */
+	uint8_t ssh_enable;     /* 1: SSH file server (SFTP/SCP) on port 22 */
+	uint8_t video_mode;     /* console text mode, con_set_mode() */
 } bios_setup_t;
 extern bios_setup_t g_setup;
 void setup_load(void);                      /* NVS -> g_setup, defaults if missing */
@@ -113,6 +120,10 @@ void *proc_realloc(void *p, uint32_t size);
 const char *env_get(const char *name);
 int env_set(const char *name, const char *value);
 int env_list(int index, char *buf, uint32_t max);
+
+/* ---- net.c: Ethernet, DHCP and the SSH file server ---- */
+void net_init(void);                        /* if enabled in Setup; returns at once */
+int net_info(p4dos_net_info_t *info);
 
 /* ---- monitor.c: serial/keyboard BIOS monitor ---- */
 void monitor_run(void);

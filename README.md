@@ -4,7 +4,7 @@ Sistema operativo stile MS-DOS per l'Olimex ESP32-P4-PC (ESP-IDF 6.1.1).
 
 | Livello | Dove | Cosa |
 |---|---|---|
-| BIOS + API | flash (`bios/`) | POST, console HDMI 80×25 CP437 + seriale, tastiera USB (IT/US), C: microSD, D: chiavetta USB, loader ELF, tabella API, monitor |
+| BIOS + API | flash (`bios/`) | POST, console HDMI CP437 (80×25, 160×45, 160×60, 160×80) + seriale, tastiera USB (IT/US), C: microSD, D: chiavetta USB, Ethernet + server SSH/SFTP/SCP, loader ELF, tabella API, monitor |
 | Sistema | disco, `\P4DOS\KERNEL.ELF` (`os/`) | interprete dei comandi, `.BAT`, `AUTOEXEC.BAT` |
 | Programmi | disco, `.ELF` (`programs/`) | compilati con l'SDK (`sdk/`) |
 
@@ -24,16 +24,47 @@ Al reset il BIOS cerca `\P4DOS\KERNEL.ELF` su C:, poi su D:. ESC durante il POST
 Durante il POST: **CANC** (o F2) apre il SETUP del BIOS, **ESC** il monitor del BIOS,
 **F5** salta CONFIG.SYS e AUTOEXEC.BAT, **F8** chiede conferma riga per riga.
 
-Il SETUP (anche con `SETUP` dal monitor) ha quattro pagine: **Main** (data, ora,
+Il SETUP (anche con `SETUP` dal monitor) ha cinque pagine: **Main** (data, ora, modo testo,
 informazioni sul sistema), **Boot** (ordine dei dischi, attesa tasti, attesa chiavetta USB,
 Quick Boot, file di avvio), **Keyboard** (layout, Num Lock, ritardo e velocità di
-ripetizione), **Exit**. Tasti: frecce, Tab, Invio, +/-, F1, F9 valori predefiniti, F10 salva
+ripetizione), **Network** (Ethernet, server SSH, password SSH, stato del collegamento), **Exit**. Tasti: frecce, Tab, Invio, +/-, F1, F9 valori predefiniti, F10 salva
 ed esci, Esc esci senza salvare. Le impostazioni stanno nella NVS (`bios`/`setup`).
 
 Direttive di CONFIG.SYS: `REM`/`;`, `SET nome=valore`, `PATH=`, `PROMPT=`, `KEYB=UK|IT|US`,
 `INSTALL=programma [argomenti]` (lo esegue subito), `SHELL=programma [argomenti]` (al posto
 del prompt di P4-DOS). `FILES`, `BUFFERS`, `STACKS`, `FCBS`, `LASTDRIVE`, `DOS`, `BREAK` di un
 CONFIG.SYS MS-DOS sono accettate e ignorate; `DEVICE` è segnalata come non supportata.
+
+## Modi testo
+
+| Modo | Celle | Font |
+|---|---|---|
+| 80×25 | 16×28 | VGA 8x16 ingrandito (predefinito) |
+| 160×45 | 8×16 | VGA 8x16 |
+| 160×60 | 8×12 | 8x12 ricavato dal VGA 8x16 (`bios/main/font_8x12.c`) |
+| 160×80 | 8×9 | 8x8 ricavato dal VGA 8x16 (`bios/main/font_8x8.c`), una riga vuota tra le righe |
+
+Il modo di avvio si sceglie nel SETUP (Main, Text Mode); `MODE 160x60`, `MODE 80` o
+`MODE CON COLS=160 LINES=45` lo cambiano fino al reset, `MODE` mostra quello attuale. I
+programmi usano `p4dos_api->con_mode` e `con_size`. Il SETUP si disegna sempre a 80×25.
+
+## Rete e trasferimento file
+
+Ethernet (PHY IP101) con indirizzo da DHCP; `IPCONFIG` nella shell mostra collegamento,
+indirizzo, MAC e stato del server. Il BIOS ha un server SSH (wolfSSH) che accetta solo SFTP e
+SCP: utente `p4dos`, password predefinita `p4dos` (si cambia nella pagina Network del SETUP).
+I dischi sono `/C` e `/D` (anche `C:/...`, `D:\...`); un percorso senza disco è su C:.
+
+```
+scp HELLO.ELF p4dos@192.168.1.103:/C/P4DOS/BIN/
+scp p4dos@192.168.1.103:D:/dati.bin .
+sftp p4dos@192.168.1.103
+```
+
+Circa 1 MB/s verso la SD, 1,4 MB/s in scrittura e 1,6 MB/s in lettura sulla chiavetta. La
+chiave dell'host e la password stanno nella NVS. wolfSSH e wolfCrypt sono GPLv3.
+
+Un programma legge lo stato della rete con `p4dos_api->net_info` (API versione 2).
 
 ## Formato dei programmi
 
@@ -73,4 +104,5 @@ In alternativa si copiano i file sulla SD o sulla chiavetta dal PC.
 - un crash di un programma riavvia la scheda (protezione U-mode/PMP: fase successiva);
 - newlib-nano: `printf` senza `%lld`/`%llu`; `opendir` della libc non disponibile (usare `p4dos_api->d_open`);
 - niente redirezione `>`/`|` nella shell; orologio non mantenuto allo spegnimento (`DATE`/`TIME`);
-- solo FAT12/16/32 (niente exFAT).
+- solo FAT12/16/32 (niente exFAT);
+- `ls /` in SFTP mostra C:, non l'elenco dei dischi.

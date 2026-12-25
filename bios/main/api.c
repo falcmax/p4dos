@@ -108,6 +108,13 @@ static int a_sysinfo(p4dos_sysinfo_t *s)
 
 static const char *a_strerror(int err) { return dosfs_strerror(err); }
 
+static int api_con_mode(int mode)
+{
+	if (mode >= 0 && con_set_mode(mode) < 0)
+		return -1;
+	return con_get_mode();
+}
+
 const p4dos_api_t bios_api = {
 	.magic = P4DOS_API_MAGIC,
 	.version = P4DOS_API_VERSION,
@@ -170,5 +177,7 @@ const p4dos_api_t bios_api = {
 	.strerror = a_strerror,
 
 	.kbd_layout = kbd_set_layout,
+	.net_info = net_info,
+	.con_mode = api_con_mode,
 	.kbd_layout_name = kbd_layout_name,
 };

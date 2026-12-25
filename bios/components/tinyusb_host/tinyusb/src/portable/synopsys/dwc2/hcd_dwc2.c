@@ -105,6 +105,9 @@ typedef struct {
                            // be composed of multiple channel_xfer_start() (retry with NAK/NYET)
   uint16_t fifo_bytes;     // bytes written/read from/to FIFO (may not be transferred on USB bus).
   uint8_t  retry_disabled; // 1: channel was disabled to throttle a split retry (NAK in / XactErr out); re-arm on its halt
+  uint8_t  nak_pending;    // P4DOS: last halt of a non-split OUT came from a NAK
+  uint8_t  nak_deferred;   // P4DOS: restart put off to the next SOF (busy device NAKing: no interrupt storm)
+  uint8_t  ping_wait;      // P4DOS: started with PING, its ACK not seen yet
 } hcd_xfer_t;
 
 typedef struct {
@@ -119,6 +122,7 @@ static hcd_data_t _hcd_data;
 // the `usb` command (thirdparty/tinyusb/README.md).
 volatile uint32_t tuh_dwc2_unhandled_halts = 0;
 volatile uint32_t tuh_dwc2_unhandled_hcint = 0;
+volatile uint32_t tuh_dwc2_nak_rescues = 0;
 
 // BMDS: the interrupt handler starts transfers too (the SOF handler restarts periodic polls put
 // off to a later frame), so it and the task's calls both take channels (channel_alloc()'s test and
@@ -127,6 +131,8 @@ volatile uint32_t tuh_dwc2_unhandled_hcint = 0;
 // for good (a keyboard fell silent while the mouse, restarted every report, went on). One lock: the
 // whole handler, and each entry of the task's that touches channels or endpoints.
 #include "freertos/FreeRTOS.h"
+#include "esp_cpu.h"
+#include "esp_rom_sys.h"
 static portMUX_TYPE _hcd_lock = portMUX_INITIALIZER_UNLOCKED;
 static tuh_configure_dwc2_t _tuh_cfg = {.use_hs_phy = TUH_OPT_HIGH_SPEED};
 
@@ -616,6 +622,18 @@ static bool edpt_close_locked(uint8_t rhport, uint8_t daddr, uint8_t ep_addr) {
 }
 
 // clean up channel after part of transfer is done but the whole urb is not complete
+// P4DOS: flush the shared non-periodic TX FIFO when no other non-periodic OUT channel is running:
+// data a halted OUT left in it (NAK, XactErr, abort) is sent before anything queued after it.
+static void np_fifo_flush_if_idle(dwc2_regs_t* dwc2, uint8_t ch_id) {
+  const uint8_t max_channel = dwc2_channel_count(dwc2);
+  for (uint8_t i = 0; i < max_channel; i++) {
+    if (i == ch_id) continue;
+    const dwc2_channel_char_t c = {.value = dwc2->channel[i].hcchar};
+    if (c.enable && c.ep_dir == TUSB_DIR_OUT && !channel_is_periodic(c.value)) return;
+  }
+  dfifo_flush_tx(dwc2, 0);
+}
+
 static void channel_xfer_out_wrapup(dwc2_regs_t* dwc2, uint8_t ch_id) {
   hcd_xfer_t* xfer = &_hcd_data.xfer[ch_id];
   const dwc2_channel_t* channel = &dwc2->channel[ch_id];
@@ -698,9 +716,10 @@ static bool channel_xfer_start(dwc2_regs_t* dwc2, uint8_t ch_id) {
       hcintmsk |= HCINT_BABBLE_ERR | HCINT_DATATOGGLE_ERR | HCINT_ACK;
     } else {
       hcintmsk |= HCINT_NYET;
-      if (edpt->hcsplt_bm.split_en || hctsiz.do_ping) {
-        hcintmsk |= HCINT_ACK;
+      if (edpt->hcsplt_bm.split_en || hctsiz.do_ping || !is_period) {
+        hcintmsk |= HCINT_ACK; // P4DOS: non-periodic OUT: each ACK refills the FIFO
       }
+      xfer->ping_wait = hctsiz.do_ping;
     }
     channel->hcintmsk = hcintmsk;
     dwc2->haintmsk |= TU_BIT(ch_id);
@@ -768,12 +787,25 @@ static bool edpt_abort_xfer_locked(uint8_t rhport, uint8_t dev_addr, uint8_t ep_
 
   // hcd_int_disable(rhport);
 
-  // Find enabled channeled and disable it, channel will be de-allocated in the interrupt handler
-  const uint8_t ch_id = channel_find_enabled(dwc2, dev_addr, ep_num, ep_dir);
-  if (ch_id < 16) {
+  // P4DOS: the channel of this endpoint, enabled or halted waiting for a NAK retry. Mark it
+  // aborted, so its halt completes it instead of restarting it (it used to restart, the channel
+  // stayed taken and its data stayed in the shared FIFO, blocking every later OUT).
+  const uint8_t max_channel = dwc2_channel_count(dwc2);
+  for (uint8_t ch_id = 0; ch_id < max_channel; ch_id++) {
+    hcd_xfer_t* xfer = &_hcd_data.xfer[ch_id];
+    if (!xfer->allocated || xfer->ep_id != ep_id) continue;
     dwc2_channel_t* channel = &dwc2->channel[ch_id];
-    channel_disable(dwc2, channel);
+    xfer->result = XFER_RESULT_ABORTED;
+    if (channel->hcchar & HCCHAR_CHENA) {
+      channel_disable(dwc2, channel);   // de-allocated in the interrupt handler
+    } else {
+      xfer->nak_pending = xfer->nak_deferred = 0;
+      channel->hcintmsk = 0;
+      channel_dealloc(dwc2, ch_id);
+      np_fifo_flush_if_idle(dwc2, ch_id);
+    }
   }
+  (void) ep_num; (void) ep_dir;
 
   // hcd_int_enable(rhport);
 
@@ -924,12 +956,38 @@ static bool handle_txfifo_empty(dwc2_regs_t* dwc2, bool is_periodic) {
     dwc2_channel_t* channel = &dwc2->channel[ch_id];
     const dwc2_channel_char_t hcchar = {.value = channel->hcchar};
     // skip writing to FIFO if channel is expecting halted.
-    if (0 == (channel->hcintmsk & HCINT_HALTED) && (hcchar.ep_dir == TUSB_DIR_OUT)) {
+    // P4-DOS: and if the channel is not enabled. A free channel keeps the hcchar/hctsiz of its
+    // last transfer; with OUT and packets left the loop wrote its stale data, the request queue
+    // never drained, NPTXFE stayed on and the ISR re-entered for ever (interrupt watchdog while
+    // writing to the USB drive, with the keyboard's control transfers on other channels).
+    if (hcchar.enable && 0 == (channel->hcintmsk & HCINT_HALTED) && (hcchar.ep_dir == TUSB_DIR_OUT)) {
       hcd_xfer_t *xfer = &_hcd_data.xfer[ch_id];
       TU_ASSERT(xfer->ep_id < CFG_TUH_DWC2_ENDPOINT_MAX);
       hcd_endpoint_t* edpt = &_hcd_data.edpt[xfer->ep_id];
       const dwc2_channel_tsize_t hctsiz = {.value = channel->hctsiz};
       const uint16_t remain_packets = hctsiz.packet_count;
+      if (!is_periodic) {
+        // P4DOS: one non-periodic OUT packet in the FIFO at a time (as Linux dwc2 in slave mode).
+        // With several queued, a NAK halt left the unsent ones in the shared FIFO and the restart
+        // wrote them again behind them: the stick got a garbled data phase and NAKed for ever.
+        const uint16_t total   = cal_packet_count(edpt->buflen, hcchar.ep_size);
+        const uint16_t acked   = total - remain_packets;
+        const uint16_t written = (uint16_t) ((xfer->fifo_bytes + hcchar.ep_size - 1) / hcchar.ep_size);
+        if (written >= total) {
+          continue;           // all data written
+        }
+        if (written > acked) {
+          continue;           // packet in flight: its ACK interrupt turns NPTXFE back on
+        }
+        const uint16_t xact_bytes = tu_min16(edpt->buflen - xfer->fifo_bytes, hcchar.ep_size);
+        const dwc2_hnptxsts_t txsts = {.value = dwc2->hnptxsts};
+        if ((xact_bytes > (txsts.fifo_available << 2)) || (txsts.req_queue_available == 0)) {
+          return true;
+        }
+        tu_hwfifo_write(dwc2->fifo[ch_id], edpt->buffer + xfer->fifo_bytes, xact_bytes, NULL);
+        xfer->fifo_bytes += xact_bytes;
+        continue;
+      }
       for (uint16_t i = 0; i < remain_packets; i++) {
         const uint16_t remain_bytes = edpt->buflen - xfer->fifo_bytes;
         const uint16_t xact_bytes = tu_min16(remain_bytes, hcchar.ep_size);
@@ -1096,6 +1154,12 @@ static bool handle_channel_out_slave(dwc2_regs_t* dwc2, uint8_t ch_id, uint32_t 
       // NAK disable channel to flush all posted request and try again
       edpt->next_do_ping = 1;
       xfer->err_count = 0;
+      xfer->nak_pending = 1;
+      // P4DOS: SOF on, so a halt that never interrupts is caught (see handle_sof_irq)
+      if (0 == (dwc2->gintmsk & GINTMSK_SOFM)) {
+        dwc2->gintsts = GINTSTS_SOF;
+        dwc2->gintmsk |= GINTMSK_SOFM;
+      }
     }
   } else if (hcint & HCINT_HALTED) {
     channel->hcintmsk &= ~HCINT_HALTED;
@@ -1106,8 +1170,21 @@ static bool handle_channel_out_slave(dwc2_regs_t* dwc2, uint8_t ch_id, uint32_t 
       is_done      = true;
     } else if (xfer->closing == 1) {
       is_done = true;
+    } else if ((xfer->nak_pending || xfer->err_count) && hcsplt.split_en == 0u &&
+               (np_fifo_flush_if_idle(dwc2, ch_id), false)) {
+      // (flush only)
+    } else if (xfer->nak_pending && hcsplt.split_en == 0u) {
+      // P4DOS: a busy device (USB stick writing) NAKs every OUT/PING; restarting at once from
+      // the halt made an interrupt storm that tripped the interrupt watchdog. Retry at next SOF.
+      xfer->nak_pending  = 0;
+      xfer->nak_deferred = 1;
+      if (0 == (dwc2->gintmsk & GINTMSK_SOFM)) {
+        dwc2->gintsts = GINTSTS_SOF;
+        dwc2->gintmsk |= GINTMSK_SOFM;
+      }
     } else {
       // Got here due to NAK or NYET
+      xfer->nak_pending = 0;
       TU_ASSERT(channel_xfer_start(dwc2, ch_id));
     }
   } else if (hcint & HCINT_ACK) {
@@ -1120,11 +1197,17 @@ static bool handle_channel_out_slave(dwc2_regs_t* dwc2, uint8_t ch_id, uint32_t 
         channel->hcsplt = hcsplt.value;
         channel->hcchar |= HCCHAR_CHENA;
       }
-    } else {
-      // ACK interrupt is only enabled for Split and PING
+    } else if (xfer->ping_wait) {
       // ACK for PING, which mean device is ready to receive data
+      xfer->ping_wait = 0;
       channel->hctsiz &= ~HCTSIZ_DOPING; // HC already cleared PING bit, but we clear anyway
       channel->hcchar |= HCCHAR_CHENA;
+      channel->hcintmsk |= HCINT_ACK;
+      dwc2->gintmsk |= GINTSTS_NPTX_FIFO_EMPTY;
+    } else {
+      // P4DOS: data packet ACKed: write the next one
+      channel->hcintmsk |= HCINT_ACK;
+      dwc2->gintmsk |= GINTSTS_NPTX_FIFO_EMPTY;
     }
   } else {
     // nothing to do
@@ -1418,6 +1501,22 @@ static void handle_channel_irq(uint8_t rhport, bool in_isr) {
   }
 }
 
+// P4DOS diag: print every allocated channel (called from a task on a stuck transfer)
+void tuh_dwc2_dump(void) {
+  dwc2_regs_t* dwc2 = DWC2_REG(1);
+  esp_rom_printf("DWC2 rescues=%u gintmsk=%08x gintsts=%08x haintmsk=%08x hnptxsts=%08x hfnum=%08x\n",
+                 tuh_dwc2_nak_rescues, dwc2->gintmsk, dwc2->gintsts, dwc2->haintmsk, dwc2->hnptxsts, dwc2->hfnum);
+  for (uint8_t ch = 0; ch < dwc2_channel_count(dwc2); ch++) {
+    hcd_xfer_t* x = &_hcd_data.xfer[ch];
+    if (!x->allocated) continue;
+    dwc2_channel_t* c = &dwc2->channel[ch];
+    hcd_endpoint_t* e = &_hcd_data.edpt[x->ep_id];
+    esp_rom_printf("ch%u ep%u chr=%08x int=%08x msk=%08x tsz=%08x spl=%08x res=%u err=%u nakp=%u nakd=%u xb=%u fb=%u buflen=%u ping=%u\n",
+                   ch, x->ep_id, c->hcchar, c->hcint, c->hcintmsk, c->hctsiz, c->hcsplt, x->result, x->err_count,
+                   x->nak_pending, x->nak_deferred, x->xferred_bytes, x->fifo_bytes, e->buflen, e->next_do_ping);
+  }
+}
+
 // SOF is enabled for scheduled periodic transfer
 static bool handle_sof_irq(uint8_t rhport, bool in_isr) {
   (void) in_isr;
@@ -1440,6 +1539,41 @@ static bool handle_sof_irq(uint8_t rhport, bool in_isr) {
           }
         }
 
+        more_isr = true;
+      }
+    }
+  }
+
+  // P4DOS: restart OUT transfers put off after a NAK
+  const uint8_t max_channel = dwc2_channel_count(dwc2);
+  for (uint8_t ch_id = 0; ch_id < max_channel; ch_id++) {
+    hcd_xfer_t* xfer = &_hcd_data.xfer[ch_id];
+    if (xfer->allocated && xfer->nak_pending) {
+      dwc2_channel_t* channel = &dwc2->channel[ch_id];
+      if (0 == (channel->hcchar & HCCHAR_CHENA) && 0 == (channel->hcint & HCINT_HALTED)) {
+        // halted after a NAK but the HALTED interrupt never came: restart it here
+        static bool told;
+        if (!told) {
+          told = true;
+          esp_rom_printf("DWC2: ch%u NAK halt lost (chr=%08x int=%08x msk=%08x), rescued\n",
+                         ch_id, channel->hcchar, channel->hcint, channel->hcintmsk);
+        }
+        tuh_dwc2_nak_rescues++;
+        xfer->nak_pending = 0;
+        channel->hcintmsk &= ~HCINT_HALTED;
+        xfer->nak_deferred = 1;
+      } else {
+        more_isr = true;
+      }
+    }
+    if (xfer->allocated && xfer->nak_deferred) {
+      xfer->nak_deferred = 0;
+      if (xfer->closing) {
+        hcd_endpoint_t *edpt = &_hcd_data.edpt[xfer->ep_id];
+        edpt_dealloc(edpt);
+        channel_dealloc(dwc2, ch_id);
+      } else if (!channel_xfer_start(dwc2, ch_id)) {
+        xfer->nak_deferred = 1;
         more_isr = true;
       }
     }
