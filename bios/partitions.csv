@@ -1,0 +1,5 @@
+# P4-DOS BIOS for the Olimex ESP32-P4-PC (16 MB flash).
+# The operating system and the programs live on the SD card or the USB flash drive.
+# Name,   Type, SubType,  Offset,  Size,  Flags
+nvs,      data, nvs,      0x9000,  0x6000,
+factory,  app,  factory,  0x10000, 4M,

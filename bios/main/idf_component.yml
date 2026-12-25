@@ -1,0 +1,12 @@
+## IDF Component Manager Manifest File
+dependencies:
+  # Local copies patched for ESP-IDF 6.x (same as hello_hdmi / ESP32_QUAKE2)
+  espressif/esp32_p4_function_ev_board_noglib:
+    version: "^4.1.0"
+    override_path: "../components/esp32_p4_function_ev_board_noglib"
+  espressif/esp_codec_dev:
+    version: "1.2.*"
+    override_path: "../components/esp_codec_dev"
+  espressif/esp_lcd_ek79007:
+    version: "1.*"
+    override_path: "../components/esp_lcd_ek79007"

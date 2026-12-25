@@ -1,0 +1,10 @@
+#include "hid_ev.h"
+
+void usb_hid_task(void *arg);
+void kbdlog_add(char type, const uint8_t *d, int n);
+void kbdlog_dump(void);
+int usb_hid_receive_hid_event(hid_ev_t *ev);
+
+/* Galagino: handle every event in the USB task as it arrives instead of
+ * queueing it (a full queue drops events, e.g. a key press). */
+void usb_hid_set_event_hook(void (*hook)(const hid_ev_t *ev));

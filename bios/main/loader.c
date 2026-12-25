@@ -1,0 +1,572 @@
+/*
+ * Program loader and processes.
+ *
+ * A P4-DOS program is an ELF32 RISC-V executable linked at address 0 with its relocations
+ * kept (-Wl,--emit-relocs), carrying a .note.p4dos section. The loader copies its PT_LOAD
+ * segments into PSRAM at any address, re-applies the absolute relocations for that address
+ * (R_RISCV_32, HI20, LO12_I, LO12_S; PC-relative ones need nothing), writes the image back
+ * to memory and drops stale cache lines, then runs the entry point in a new task with the
+ * stack the note asks for. The caller blocks until the program exits (DOS model: one
+ * program in the foreground, nested execs allowed). Memory, files and directories the
+ * program leaves behind are freed when it exits.
+ */
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+#include <ctype.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "esp_log.h"
+#include "esp_heap_caps.h"
+#include "esp_cache.h"
+#include "bios.h"
+
+static const char *TAG = "loader";
+
+#define TLS_INDEX       2
+#define DEFAULT_STACK   (32 * 1024)
+#define MAX_STACK       (4 * 1024 * 1024)
+#define LOAD_ALIGN      4096
+#define MAX_ARGS        64
+#define MAX_ENV         64
+
+/* ---- ELF32 ---- */
+typedef struct {
+	uint8_t e_ident[16];
+	uint16_t e_type, e_machine;
+	uint32_t e_version, e_entry, e_phoff, e_shoff, e_flags;
+	uint16_t e_ehsize, e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx;
+} elf_ehdr_t;
+
+typedef struct {
+	uint32_t p_type, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_flags, p_align;
+} elf_phdr_t;
+
+typedef struct {
+	uint32_t sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size, sh_link, sh_info, sh_addralign, sh_entsize;
+} elf_shdr_t;
+
+typedef struct {
+	uint32_t st_name, st_value, st_size;
+	uint8_t st_info, st_other;
+	uint16_t st_shndx;
+} elf_sym_t;
+
+typedef struct {
+	uint32_t r_offset, r_info;
+	int32_t r_addend;
+} elf_rela_t;
+
+#define ET_EXEC      2
+#define EM_RISCV     243
+#define PT_LOAD      1
+#define SHT_SYMTAB   2
+#define SHT_RELA     4
+#define SHF_ALLOC    2
+#define SHN_UNDEF    0
+#define SHN_ABS      0xFFF1
+
+#define R_RISCV_NONE        0
+#define R_RISCV_32          1
+#define R_RISCV_BRANCH      16
+#define R_RISCV_JAL         17
+#define R_RISCV_CALL        18
+#define R_RISCV_CALL_PLT    19
+#define R_RISCV_PCREL_HI20  23
+#define R_RISCV_PCREL_LO12_I 24
+#define R_RISCV_PCREL_LO12_S 25
+#define R_RISCV_HI20        26
+#define R_RISCV_LO12_I      27
+#define R_RISCV_LO12_S      28
+#define R_RISCV_ADD8        33
+#define R_RISCV_SUB64       40
+#define R_RISCV_ALIGN       43
+#define R_RISCV_RVC_BRANCH  44
+#define R_RISCV_RVC_JUMP    45
+#define R_RISCV_RELAX       51
+#define R_RISCV_SUB6        52
+#define R_RISCV_SET32       56
+#define R_RISCV_32_PCREL    57
+
+/* ---- processes ---- */
+
+typedef struct alloc_hdr {
+	struct alloc_hdr *next, *prev;
+	uint32_t size;
+	uint32_t magic;
+} alloc_hdr_t;
+#define ALLOC_MAGIC 0xA110C8EDu
+
+struct proc {
+	proc_t *parent;
+	uint8_t *image;
+	uint32_t image_size;
+	p4dos_entry_t entry;
+	int argc;
+	char **argv;
+	char *argblock;
+	uint8_t *stack;
+	StaticTask_t *tcb;
+	TaskHandle_t task;
+	SemaphoreHandle_t done;
+	int exit_code;
+	alloc_hdr_t allocs;   /* list head */
+	char name[16];
+};
+
+static SemaphoreHandle_t s_mem_lock;
+static char *s_env[MAX_ENV];
+
+void loader_init(void)
+{
+	s_mem_lock = xSemaphoreCreateMutex();
+	env_set("COMSPEC", "C:\\P4DOS\\KERNEL.ELF");
+	env_set("PATH", "C:\\P4DOS\\BIN;D:\\P4DOS\\BIN");
+	env_set("PROMPT", "$P$G");
+}
+
+proc_t *proc_current(void)
+{
+	return (proc_t *)pvTaskGetThreadLocalStoragePointer(NULL, TLS_INDEX);
+}
+
+/* ---------------- memory owned by programs ---------------- */
+
+void *proc_alloc(uint32_t size)
+{
+	proc_t *p = proc_current();
+	alloc_hdr_t *h = heap_caps_aligned_alloc(16, sizeof(alloc_hdr_t) + size, MALLOC_CAP_SPIRAM);
+	if (!h)
+		return NULL;
+	h->size = size;
+	h->magic = ALLOC_MAGIC;
+	h->prev = h->next = NULL;
+	if (p) {
+		xSemaphoreTake(s_mem_lock, portMAX_DELAY);
+		h->next = p->allocs.next;
+		h->prev = &p->allocs;
+		if (h->next)
+			h->next->prev = h;
+		p->allocs.next = h;
+		xSemaphoreGive(s_mem_lock);
+	}
+	return h + 1;
+}
+
+void proc_free(void *ptr)
+{
+	if (!ptr)
+		return;
+	alloc_hdr_t *h = ((alloc_hdr_t *)ptr) - 1;
+	if (h->magic != ALLOC_MAGIC) {
+		ESP_LOGE(TAG, "free of a bad pointer %p", ptr);
+		return;
+	}
+	h->magic = 0;
+	xSemaphoreTake(s_mem_lock, portMAX_DELAY);
+	if (h->prev)
+		h->prev->next = h->next;
+	if (h->next)
+		h->next->prev = h->prev;
+	xSemaphoreGive(s_mem_lock);
+	heap_caps_free(h);
+}
+
+void *proc_realloc(void *ptr, uint32_t size)
+{
+	if (!ptr)
+		return proc_alloc(size);
+	if (size == 0) {
+		proc_free(ptr);
+		return NULL;
+	}
+	alloc_hdr_t *h = ((alloc_hdr_t *)ptr) - 1;
+	if (h->magic != ALLOC_MAGIC)
+		return NULL;
+	if (size <= h->size)
+		return ptr;
+	void *n = proc_alloc(size);
+	if (!n)
+		return NULL;
+	memcpy(n, ptr, h->size);
+	proc_free(ptr);
+	return n;
+}
+
+static void free_all(proc_t *p)
+{
+	int n = 0;
+	alloc_hdr_t *h = p->allocs.next;
+	while (h) {
+		alloc_hdr_t *next = h->next;
+		h->magic = 0;
+		heap_caps_free(h);
+		h = next;
+		n++;
+	}
+	p->allocs.next = NULL;
+	if (n)
+		ESP_LOGD(TAG, "%s: freed %d blocks left allocated", p->name, n);
+}
+
+/* ---------------- environment ---------------- */
+
+const char *env_get(const char *name)
+{
+	const size_t n = strlen(name);
+	for (int i = 0; i < MAX_ENV; i++)
+		if (s_env[i] && !strncasecmp(s_env[i], name, n) && s_env[i][n] == '=')
+			return s_env[i] + n + 1;
+	return NULL;
+}
+
+int env_set(const char *name, const char *value)
+{
+	const size_t n = strlen(name);
+	if (!n || strchr(name, '='))
+		return -P4DOS_EINVAL;
+	int free_slot = -1;
+	for (int i = 0; i < MAX_ENV; i++) {
+		if (s_env[i] && !strncasecmp(s_env[i], name, n) && s_env[i][n] == '=') {
+			heap_caps_free(s_env[i]);
+			s_env[i] = NULL;
+		}
+		if (!s_env[i] && free_slot < 0)
+			free_slot = i;
+	}
+	if (!value || !*value)
+		return 0;
+	if (free_slot < 0)
+		return -P4DOS_ENOMEM;
+	char *e = heap_caps_malloc(n + strlen(value) + 2, MALLOC_CAP_SPIRAM);
+	if (!e)
+		return -P4DOS_ENOMEM;
+	for (size_t i = 0; i < n; i++)
+		e[i] = (char)toupper((unsigned char)name[i]);
+	e[n] = '=';
+	strcpy(e + n + 1, value);
+	s_env[free_slot] = e;
+	return 0;
+}
+
+int env_list(int index, char *buf, uint32_t max)
+{
+	int k = 0;
+	for (int i = 0; i < MAX_ENV; i++) {
+		if (!s_env[i])
+			continue;
+		if (k++ == index) {
+			strncpy(buf, s_env[i], max - 1);
+			buf[max - 1] = 0;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/* ---------------- ELF loading ---------------- */
+
+static int load_elf(const uint8_t *f, uint32_t fsize, proc_t *p, p4dos_prog_note_t *note)
+{
+	const elf_ehdr_t *eh = (const elf_ehdr_t *)f;
+	if (fsize < sizeof(*eh) || memcmp(eh->e_ident, "\x7f" "ELF", 4) || eh->e_ident[4] != 1 ||
+	    eh->e_machine != EM_RISCV || eh->e_type != ET_EXEC)
+		return -P4DOS_ENOEXEC;
+	if (eh->e_phoff + (uint32_t)eh->e_phnum * sizeof(elf_phdr_t) > fsize ||
+	    eh->e_shoff + (uint32_t)eh->e_shnum * sizeof(elf_shdr_t) > fsize || eh->e_shnum == 0)
+		return -P4DOS_ENOEXEC;
+	const elf_phdr_t *ph = (const elf_phdr_t *)(f + eh->e_phoff);
+	const elf_shdr_t *sh = (const elf_shdr_t *)(f + eh->e_shoff);
+	if (eh->e_shstrndx >= eh->e_shnum)
+		return -P4DOS_ENOEXEC;
+	const char *shstr = (const char *)f + sh[eh->e_shstrndx].sh_offset;
+
+	/* the note */
+	bool found = false;
+	for (int i = 0; i < eh->e_shnum; i++) {
+		if (strcmp(shstr + sh[i].sh_name, ".note.p4dos") != 0)
+			continue;
+		const uint8_t *n = f + sh[i].sh_offset;
+		const uint32_t namesz = ((const uint32_t *)n)[0], descsz = ((const uint32_t *)n)[1],
+		               type = ((const uint32_t *)n)[2];
+		if (sh[i].sh_size >= 12 + 8 + sizeof(*note) && namesz == 6 && type == P4DOS_NOTE_TYPE &&
+		    descsz >= sizeof(*note) && !memcmp(n + 12, P4DOS_NOTE_NAME, 6)) {
+			memcpy(note, n + 12 + 8, sizeof(*note));
+			found = note->magic == P4DOS_PROG_MAGIC;
+		}
+		break;
+	}
+	if (!found)
+		return -P4DOS_ENOEXEC;
+	if (note->api_version > P4DOS_API_VERSION) {
+		con_printf("Program needs API version %u (this BIOS has %u)\n", (unsigned)note->api_version,
+		           (unsigned)P4DOS_API_VERSION);
+		return -P4DOS_ENOEXEC;
+	}
+
+	/* image size */
+	uint32_t top = 0;
+	for (int i = 0; i < eh->e_phnum; i++) {
+		if (ph[i].p_type != PT_LOAD)
+			continue;
+		if (ph[i].p_offset + ph[i].p_filesz > fsize || ph[i].p_filesz > ph[i].p_memsz)
+			return -P4DOS_ENOEXEC;
+		if (ph[i].p_vaddr + ph[i].p_memsz > top)
+			top = ph[i].p_vaddr + ph[i].p_memsz;
+	}
+	if (top == 0 || top > 64 * 1024 * 1024 || eh->e_entry >= top)
+		return -P4DOS_ENOEXEC;
+	const uint32_t size = (top + LOAD_ALIGN - 1) & ~(LOAD_ALIGN - 1);
+	uint8_t *img = heap_caps_aligned_alloc(LOAD_ALIGN, size, MALLOC_CAP_SPIRAM);
+	if (!img)
+		return -P4DOS_ENOMEM;
+	memset(img, 0, size);
+	for (int i = 0; i < eh->e_phnum; i++)
+		if (ph[i].p_type == PT_LOAD)
+			memcpy(img + ph[i].p_vaddr, f + ph[i].p_offset, ph[i].p_filesz);
+
+	/* relocations */
+	const uint32_t base = (uint32_t)img;
+	int nrel = 0;
+	for (int i = 0; i < eh->e_shnum; i++) {
+		if (sh[i].sh_type != SHT_RELA || sh[i].sh_info >= eh->e_shnum)
+			continue;
+		if (!(sh[sh[i].sh_info].sh_flags & SHF_ALLOC))
+			continue;
+		const uint32_t symsec = sh[i].sh_link;
+		if (symsec >= eh->e_shnum || sh[symsec].sh_type != SHT_SYMTAB)
+			goto bad;
+		const elf_sym_t *syms = (const elf_sym_t *)(f + sh[symsec].sh_offset);
+		const uint32_t nsyms = sh[symsec].sh_size / sizeof(elf_sym_t);
+		const elf_rela_t *rel = (const elf_rela_t *)(f + sh[i].sh_offset);
+		const uint32_t n = sh[i].sh_size / sizeof(elf_rela_t);
+		if (sh[i].sh_offset + sh[i].sh_size > fsize || sh[symsec].sh_offset + sh[symsec].sh_size > fsize)
+			goto bad;
+		for (uint32_t r = 0; r < n; r++) {
+			const uint32_t type = rel[r].r_info & 0xFF, si = rel[r].r_info >> 8;
+			if (type == R_RISCV_NONE || type == R_RISCV_RELAX || type == R_RISCV_ALIGN)
+				continue;
+			const uint32_t off = rel[r].r_offset;
+			if (off + 4 > top || si >= nsyms)
+				goto bad;
+			uint8_t *loc = img + off;
+			const elf_sym_t *s = &syms[si];
+			const bool abs = s->st_shndx == SHN_ABS || s->st_shndx == SHN_UNDEF;
+			const uint32_t v = s->st_value + rel[r].r_addend + (abs ? 0 : base);
+			uint32_t insn;
+			memcpy(&insn, loc, 4);
+			switch (type) {
+			case R_RISCV_32:
+				memcpy(loc, &v, 4);
+				break;
+			case R_RISCV_HI20:
+				insn = (insn & 0xFFF) | ((v + 0x800) & 0xFFFFF000);
+				memcpy(loc, &insn, 4);
+				break;
+			case R_RISCV_LO12_I:
+				insn = (insn & 0x000FFFFF) | ((v & 0xFFF) << 20);
+				memcpy(loc, &insn, 4);
+				break;
+			case R_RISCV_LO12_S:
+				insn = (insn & 0x01FFF07F) | (((v >> 5) & 0x7F) << 25) | ((v & 0x1F) << 7);
+				memcpy(loc, &insn, 4);
+				break;
+			case R_RISCV_BRANCH: case R_RISCV_JAL: case R_RISCV_CALL: case R_RISCV_CALL_PLT:
+			case R_RISCV_PCREL_HI20: case R_RISCV_PCREL_LO12_I: case R_RISCV_PCREL_LO12_S:
+			case R_RISCV_RVC_BRANCH: case R_RISCV_RVC_JUMP: case R_RISCV_32_PCREL:
+				break;   /* position independent */
+			default:
+				if ((type >= R_RISCV_ADD8 && type <= R_RISCV_SUB64) || (type >= R_RISCV_SUB6 && type <= R_RISCV_SET32) ||
+				    type == 60 || type == 61)   /* SET_ULEB128, SUB_ULEB128 */
+					break;   /* differences (eh_frame) */
+				con_printf("Unsupported relocation type %u at %08x\n", (unsigned)type, (unsigned)off);
+				goto bad;
+			}
+			nrel++;
+		}
+	}
+
+	/* write back the D-cache and drop stale I-cache lines, in 64 KB pieces */
+	for (uint32_t o = 0; o < size; o += 65536) {
+		const uint32_t k = size - o > 65536 ? 65536 : size - o;
+		esp_cache_msync(img + o, k, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
+	}
+	p->image = img;
+	p->image_size = size;
+	p->entry = (p4dos_entry_t)(img + eh->e_entry);
+	ESP_LOGI(TAG, "loaded at %p, %u bytes, %d relocations", img, (unsigned)size, nrel);
+	return 0;
+bad:
+	heap_caps_free(img);
+	return -P4DOS_ENOEXEC;
+}
+
+/* ---------------- running ---------------- */
+
+static void proc_task(void *arg)
+{
+	proc_t *p = arg;
+	vTaskSetThreadLocalStoragePointer(NULL, TLS_INDEX, p);
+	const int code = p->entry(&bios_api, p->argc, p->argv);
+	proc_exit(code);
+}
+
+void proc_exit(int code)
+{
+	proc_t *p = proc_current();
+	if (!p) {
+		ESP_LOGE(TAG, "exit() outside a program");
+		for (;;)
+			vTaskDelay(portMAX_DELAY);
+	}
+	p->exit_code = code;
+	xSemaphoreGive(p->done);
+	vTaskSuspend(NULL);
+	for (;;)
+		vTaskDelay(portMAX_DELAY);
+}
+
+static bool has_ext(const char *name)
+{
+	const char *base = name;
+	for (const char *c = name; *c; c++)
+		if (*c == '\\' || *c == '/' || *c == ':')
+			base = c + 1;
+	return strchr(base, '.') != NULL;
+}
+
+/* Finds the program: as given, with .ELF added, then along PATH if it has no directory. */
+static int find_program(const char *path, char *out, uint32_t max)
+{
+	p4dos_stat_t st = { .size = sizeof(st) };
+	char cand[300];
+	const bool ext = has_ext(path);
+	const bool plain = !strpbrk(path, "\\/:");
+
+	for (int pass = 0; pass < 2; pass++) {
+		snprintf(cand, sizeof(cand), pass ? "%s.ELF" : "%s", path);
+		if (pass && ext)
+			break;
+		if (api_stat(cand, &st) == 0 && !(st.attr & P4DOS_ATTR_DIR))
+			return dosfs_full(cand, out, max);
+	}
+	if (!plain)
+		return -P4DOS_ENOENT;
+	const char *pe = env_get("PATH");
+	while (pe && *pe) {
+		const char *e = strchr(pe, ';');
+		const int n = e ? e - pe : (int)strlen(pe);
+		if (n > 0 && n < 200) {
+			for (int pass = 0; pass < 2; pass++) {
+				if (pass && ext)
+					break;
+				snprintf(cand, sizeof(cand), "%.*s%s%s%s", n, pe, pe[n - 1] == '\\' ? "" : "\\", path,
+				         pass ? ".ELF" : "");
+				if (api_stat(cand, &st) == 0 && !(st.attr & P4DOS_ATTR_DIR))
+					return dosfs_full(cand, out, max);
+			}
+		}
+		pe = e ? e + 1 : NULL;
+	}
+	return -P4DOS_ENOENT;
+}
+
+int proc_exec(const char *path, int argc, char **argv)
+{
+	char full[300];
+	int r = find_program(path, full, sizeof(full));
+	if (r < 0)
+		return r;
+	if (argc < 0 || argc > MAX_ARGS)
+		return -P4DOS_E2BIG;
+
+	uint8_t *file;
+	uint32_t fsize;
+	r = dosfs_read_file(full, &file, &fsize);
+	if (r < 0)
+		return r;
+
+	proc_t *p = heap_caps_calloc(1, sizeof(proc_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+	if (!p) {
+		heap_caps_free(file);
+		return -P4DOS_ENOMEM;
+	}
+	p->parent = proc_current();
+	const char *base = full;
+	for (const char *c = full; *c; c++)
+		if (*c == '\\')
+			base = c + 1;
+	snprintf(p->name, sizeof(p->name), "%.15s", base);
+
+	p4dos_prog_note_t note;
+	r = load_elf(file, fsize, p, &note);
+	heap_caps_free(file);
+	if (r < 0) {
+		heap_caps_free(p);
+		return r;
+	}
+
+	/* argv: argv[0] is the full path, then the caller's argv[1..] */
+	size_t bytes = strlen(full) + 1;
+	for (int i = 1; i < argc; i++)
+		bytes += strlen(argv[i]) + 1;
+	const int n = argc > 0 ? argc : 1;
+	p->argblock = heap_caps_malloc((n + 1) * sizeof(char *) + bytes, MALLOC_CAP_SPIRAM);
+	p->stack = NULL;
+	uint32_t stack = note.stack_size ? note.stack_size : DEFAULT_STACK;
+	if (stack < 8192)
+		stack = 8192;
+	if (stack > MAX_STACK)
+		stack = MAX_STACK;
+	stack = (stack + 15) & ~15u;
+	/* stacks up to 32 KB in internal RAM when there is room, bigger ones in PSRAM */
+	if (stack <= 32 * 1024 && heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) > stack + 32 * 1024)
+		p->stack = heap_caps_aligned_alloc(16, stack, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+	if (!p->stack)
+		p->stack = heap_caps_aligned_alloc(16, stack, MALLOC_CAP_SPIRAM);
+	p->tcb = heap_caps_calloc(1, sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+	p->done = xSemaphoreCreateBinary();
+	if (!p->argblock || !p->stack || !p->tcb || !p->done) {
+		r = -P4DOS_ENOMEM;
+		goto out;
+	}
+	char **av = (char **)p->argblock;
+	char *s = p->argblock + (n + 1) * sizeof(char *);
+	av[0] = s;
+	strcpy(s, full);
+	s += strlen(full) + 1;
+	for (int i = 1; i < argc; i++) {
+		av[i] = s;
+		strcpy(s, argv[i]);
+		s += strlen(argv[i]) + 1;
+	}
+	av[n] = NULL;
+	p->argc = n;
+	p->argv = av;
+
+	/* programs run on core 1, at the caller's priority */
+	const UBaseType_t prio = uxTaskPriorityGet(NULL);
+	p->task = xTaskCreateStaticPinnedToCore(proc_task, p->name, stack, p, prio, (StackType_t *)p->stack, p->tcb, 1);
+	if (!p->task) {
+		r = -P4DOS_ENOMEM;
+		goto out;
+	}
+	xSemaphoreTake(p->done, portMAX_DELAY);
+	vTaskDelete(p->task);
+	r = p->exit_code;
+	if (r < 0)
+		r = 255;   /* exit codes are 0-255; negative values are reserved for errors */
+	r &= 0xFF;
+
+out:
+	free_all(p);
+	dosfs_close_owned(p);
+	if (p->done) vSemaphoreDelete(p->done);
+	heap_caps_free(p->tcb);
+	heap_caps_free(p->stack);
+	heap_caps_free(p->argblock);
+	heap_caps_free(p->image);
+	heap_caps_free(p);
+	return r;
+}

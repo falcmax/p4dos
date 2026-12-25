@@ -1,0 +1,1046 @@
+/*
+ * P4-DOS KERNEL.ELF: the command interpreter (the COMMAND.COM of P4-DOS).
+ *
+ * Loaded by the BIOS from \P4DOS\KERNEL.ELF on C: or D:. Runs AUTOEXEC.BAT from the boot
+ * drive's root, then reads commands. Internal commands are below; anything else is run as
+ * a program (.ELF, looked up in the current directory and along PATH) or a batch file (.BAT).
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <ctype.h>
+#include "p4dos.h"
+
+P4DOS_PROGRAM(64 * 1024, P4DOS_PROG_SYSTEM);
+
+#define OS_VERSION "0.1"
+#define API p4dos_api
+#define MAX_ARGS 32
+#define LINE 128
+
+static int s_echo = 1;
+static int s_exit;
+static int s_errorlevel;
+static int s_batch_depth;
+
+static void attr(uint8_t a) { API->con_setattr(a); }
+
+static void err(int e)
+{
+	printf("%s\n", API->strerror(-e));
+}
+
+/* Ctrl-C / Esc pressed? (consumes the key) */
+static int interrupted(void)
+{
+	if (!API->con_kbhit())
+		return 0;
+	int k = API->con_getkey();
+	if (k == 3 || k == P4DOS_KEY_ESC) {
+		printf("^C\n");
+		return 1;
+	}
+	return 0;
+}
+
+/* "Press any key" pause, for /P; returns 1 if the user asked to stop */
+static int page_pause(int *lines)
+{
+	int rows;
+	API->con_size(NULL, &rows);
+	if (++*lines < rows - 1)
+		return 0;
+	*lines = 0;
+	printf("Press any key to continue . . .");
+	fflush(stdout);
+	int k = API->con_getkey();
+	printf("\r                                \r");
+	return k == 3 || k == P4DOS_KEY_ESC;
+}
+
+/* ---------------- wildcards ---------------- */
+
+static int wild_match(const char *pat, const char *s)
+{
+	/* DOS: "*.*" and "*" match everything */
+	if (!strcmp(pat, "*.*"))
+		pat = "*";
+	while (*pat) {
+		if (*pat == '*') {
+			pat++;
+			if (!*pat)
+				return 1;
+			for (; *s; s++)
+				if (wild_match(pat, s))
+					return 1;
+			return wild_match(pat, s);
+		}
+		if (!*s)
+			return 0;
+		if (*pat != '?' && toupper((unsigned char)*pat) != toupper((unsigned char)*s))
+			return 0;
+		pat++;
+		s++;
+	}
+	return *s == 0;
+}
+
+static int has_wild(const char *s)
+{
+	return strpbrk(s, "*?") != NULL;
+}
+
+/* split "C:\DIR\*.ELF" into directory "C:\DIR" and pattern "*.ELF" */
+static void split_path(const char *path, char *dir, size_t dmax, char *pat, size_t pmax)
+{
+	const char *slash = NULL;
+	for (const char *c = path; *c; c++)
+		if (*c == '\\' || *c == '/' || (*c == ':' && c == path + 1))
+			slash = c;
+	if (!slash) {
+		snprintf(dir, dmax, ".");
+		snprintf(pat, pmax, "%s", path);
+	} else if (*slash == ':') {
+		snprintf(dir, dmax, "%.*s", (int)(slash - path + 1), path);
+		snprintf(pat, pmax, "%s", slash + 1);
+	} else {
+		int n = slash - path;
+		if (n == 0 || (n == 2 && path[1] == ':'))
+			n++;   /* keep the root backslash */
+		snprintf(dir, dmax, "%.*s", n, path);
+		snprintf(pat, pmax, "%s", slash + 1);
+	}
+	if (!pat[0])
+		snprintf(pat, pmax, "*");
+}
+
+static void join(char *out, size_t max, const char *dir, const char *name)
+{
+	const size_t n = strlen(dir);
+	if (!strcmp(dir, "."))
+		snprintf(out, max, "%s", name);
+	else if (n && (dir[n - 1] == '\\' || dir[n - 1] == ':'))
+		snprintf(out, max, "%s%s", dir, name);
+	else
+		snprintf(out, max, "%s\\%s", dir, name);
+}
+
+static int is_dir(const char *path)
+{
+	p4dos_stat_t st = { .size = sizeof(st) };
+	return API->f_stat(path, &st) == 0 && (st.attr & P4DOS_ATTR_DIR);
+}
+
+/* ---------------- formatting ---------------- */
+
+/* newlib-nano's printf has no %llu: digits by hand, with '.' thousands separators */
+static void fmt_num(char *out, size_t max, unsigned long long v)
+{
+	char tmp[32];
+	int n = 0;
+	do {
+		tmp[n++] = (char)('0' + (int)(v % 10));
+		v /= 10;
+	} while (v && n < 31);
+	int o = 0;
+	for (int i = n - 1; i >= 0 && o < (int)max - 1; i--) {
+		out[o++] = tmp[i];
+		if (i && i % 3 == 0 && o < (int)max - 1)
+			out[o++] = '.';
+	}
+	out[o] = 0;
+}
+
+static void fmt_time(char *out, size_t max, int64_t t)
+{
+	/* civil from days (inverse of the SDK's days_from_civil) */
+	int64_t days = t / 86400, secs = t % 86400;
+	if (secs < 0) {
+		secs += 86400;
+		days--;
+	}
+	days += 719468;
+	const int64_t era = (days >= 0 ? days : days - 146096) / 146097;
+	const unsigned doe = (unsigned)(days - era * 146097);
+	const unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+	const unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+	const unsigned mp = (5 * doy + 2) / 153;
+	const unsigned d = doy - (153 * mp + 2) / 5 + 1;
+	const unsigned m = mp < 10 ? mp + 3 : mp - 9;
+	const int y = (int)(yoe + era * 400 + (m <= 2));
+	snprintf(out, max, "%02u/%02u/%04d  %02d:%02d", d, m, y, (int)(secs / 3600), (int)(secs / 60 % 60));
+}
+
+/* ---------------- commands ---------------- */
+
+static int cmd_dir(int argc, char **argv)
+{
+	int wide = 0, pause = 0, all = 0;
+	const char *target = NULL;
+	for (int i = 1; i < argc; i++) {
+		if (!strcasecmp(argv[i], "/W")) wide = 1;
+		else if (!strcasecmp(argv[i], "/P")) pause = 1;
+		else if (!strcasecmp(argv[i], "/A")) all = 1;
+		else target = argv[i];
+	}
+	char full[300], dir[300], pat[128];
+	if (!target)
+		target = ".";
+	if (API->path_full(target, full, sizeof(full)) < 0) {
+		err(-P4DOS_ENODEV);
+		return 1;
+	}
+	if (!has_wild(full) && is_dir(full)) {
+		snprintf(dir, sizeof(dir), "%s", full);
+		snprintf(pat, sizeof(pat), "*");
+	} else {
+		split_path(full, dir, sizeof(dir), pat, sizeof(pat));
+	}
+
+	p4dos_drive_info_t di = { .size = sizeof(di) };
+	int r = API->drv_info(full[0], &di);
+	if (r < 0) {
+		err(r);
+		return 1;
+	}
+	if (di.label[0])
+		printf(" Volume in drive %c is %s\n", full[0], di.label);
+	else
+		printf(" Volume in drive %c has no label\n", full[0]);
+	printf(" Directory of %s\n\n", dir);
+
+	int h = API->d_open(dir);
+	if (h < 0) {
+		err(h);
+		return 1;
+	}
+	p4dos_dirent_t e = { .size = sizeof(e) };
+	unsigned files = 0, dirs = 0, col = 0;
+	unsigned long long bytes = 0;
+	int lines = 4;
+	int parent = strlen(dir) > 3;   /* a subdirectory: show . and .. like DOS */
+	if (parent && wild_match(pat, "..")) {
+		if (wide)
+			printf("%-16s%-16s", "[.]", "[..]"), col = 2;
+		else
+			printf("%-20s<DIR>          .\n%-20s<DIR>          ..\n", "", ""), lines += 2;
+		dirs += 2;
+	}
+	while (API->d_read(h, &e) > 0) {
+		if (!all && (e.attr & (P4DOS_ATTR_HIDDEN | P4DOS_ATTR_SYSTEM)))
+			continue;
+		if (!wild_match(pat, e.name))
+			continue;
+		const int isdir = e.attr & P4DOS_ATTR_DIR;
+		if (isdir)
+			dirs++;
+		else {
+			files++;
+			bytes += e.file_size;
+		}
+		if (wide) {
+			char n[80];
+			snprintf(n, sizeof(n), isdir ? "[%.13s]" : "%.15s", e.name);
+			printf("%-16s", n);
+			if (++col == 5) {
+				printf("\n");
+				col = 0;
+				if (pause && page_pause(&lines))
+					break;
+			}
+		} else {
+			char t[32], sz[24];
+			fmt_time(t, sizeof(t), e.mtime);
+			if (isdir)
+				printf("%s    <DIR>          %s\n", t, e.name);
+			else {
+				fmt_num(sz, sizeof(sz), e.file_size);
+				printf("%s %17s %s\n", t, sz, e.name);
+			}
+			if (pause && page_pause(&lines))
+				break;
+		}
+		if (interrupted())
+			break;
+	}
+	if (wide && col)
+		printf("\n");
+	API->d_close(h);
+	if (files == 0 && dirs == 0) {
+		printf("File not found\n");
+		return 1;
+	}
+	char b[24], f[24];
+	fmt_num(b, sizeof(b), bytes);
+	fmt_num(f, sizeof(f), di.free_bytes);
+	printf("%16u file(s) %17s bytes\n", files, b);
+	printf("%16u dir(s)  %17s bytes free\n", dirs, f);
+	return 0;
+}
+
+static int cmd_cd(int argc, char **argv)
+{
+	char buf[300];
+	if (argc < 2) {
+		API->dir_get(0, buf, sizeof(buf));
+		printf("%s\n", buf);
+		return 0;
+	}
+	if (strlen(argv[1]) == 2 && argv[1][1] == ':') {
+		int r = API->dir_get(argv[1][0], buf, sizeof(buf));
+		if (r < 0) {
+			err(r);
+			return 1;
+		}
+		printf("%s\n", buf);
+		return 0;
+	}
+	int r = API->dir_set(argv[1]);
+	if (r < 0) {
+		printf(r == -P4DOS_ENOENT || r == -P4DOS_ENOTDIR ? "Invalid directory\n" : "%s\n", API->strerror(-r));
+		return 1;
+	}
+	return 0;
+}
+
+static int cmd_md(int argc, char **argv)
+{
+	if (argc < 2) {
+		printf("Required parameter missing\n");
+		return 1;
+	}
+	int r = API->f_mkdir(argv[1]);
+	if (r < 0) {
+		printf(r == -P4DOS_EEXIST ? "A subdirectory or file %s already exists.\n" : "Unable to create directory\n", argv[1]);
+		return 1;
+	}
+	return 0;
+}
+
+static int cmd_rd(int argc, char **argv)
+{
+	if (argc < 2) {
+		printf("Required parameter missing\n");
+		return 1;
+	}
+	int r = API->f_rmdir(argv[1]);
+	if (r < 0) {
+		printf(r == -P4DOS_ENOTEMPTY ? "Invalid path, not directory,\nor directory not empty\n" : "%s\n", API->strerror(-r));
+		return 1;
+	}
+	return 0;
+}
+
+/* calls fn(path, name) for every match of a (wildcard) path; returns matches or <0 */
+static int for_each(const char *spec, int (*fn)(const char *path, const char *name, void *ctx), void *ctx, int dirs_too)
+{
+	char full[300], dir[300], pat[128], path[300];
+	int r = API->path_full(spec, full, sizeof(full));
+	if (r < 0)
+		return r;
+	if (!has_wild(full)) {
+		p4dos_stat_t st = { .size = sizeof(st) };
+		r = API->f_stat(full, &st);
+		if (r < 0)
+			return r;
+		const char *name = strrchr(full, '\\');
+		r = fn(full, name ? name + 1 : full, ctx);
+		return r < 0 ? r : 1;
+	}
+	split_path(full, dir, sizeof(dir), pat, sizeof(pat));
+	int h = API->d_open(dir);
+	if (h < 0)
+		return h;
+	p4dos_dirent_t e = { .size = sizeof(e) };
+	int n = 0;
+	while (API->d_read(h, &e) > 0) {
+		if (!wild_match(pat, e.name) || ((e.attr & P4DOS_ATTR_DIR) && !dirs_too))
+			continue;
+		join(path, sizeof(path), dir, e.name);
+		r = fn(path, e.name, ctx);
+		if (r < 0) {
+			API->d_close(h);
+			return r;
+		}
+		n++;
+	}
+	API->d_close(h);
+	return n;
+}
+
+static int del_one(const char *path, const char *name, void *ctx)
+{
+	(void)name;
+	(void)ctx;
+	int r = API->f_unlink(path);
+	if (r < 0)
+		printf("%s: %s\n", path, API->strerror(-r));
+	return 0;
+}
+
+static int cmd_del(int argc, char **argv)
+{
+	if (argc < 2) {
+		printf("Required parameter missing\n");
+		return 1;
+	}
+	const char *spec = argv[1];
+	if (!strcmp(spec, "*.*") || !strcmp(spec, "*") || (strlen(spec) > 3 && !strcmp(spec + strlen(spec) - 3, "*.*"))) {
+		printf("All files in directory will be deleted!\nAre you sure (Y/N)?");
+		fflush(stdout);
+		int k = API->con_getkey();
+		printf("%c\n", isprint(k) ? k : ' ');
+		if (toupper(k) != 'Y')
+			return 1;
+	}
+	char full[300], buf[300];
+	if (!has_wild(spec) && API->path_full(spec, full, sizeof(full)) == 0 && is_dir(full)) {
+		join(buf, sizeof(buf), full, "*");
+		spec = buf;
+	}
+	int r = for_each(spec, del_one, NULL, 0);
+	if (r <= 0) {
+		printf(r == 0 ? "File not found\n" : "%s\n", API->strerror(-r));
+		return 1;
+	}
+	return 0;
+}
+
+static int copy_file(const char *src, const char *dst)
+{
+	int in = API->f_open(src, P4DOS_O_RDONLY);
+	if (in < 0)
+		return in;
+	int out = API->f_open(dst, P4DOS_O_WRONLY | P4DOS_O_CREAT | P4DOS_O_TRUNC);
+	if (out < 0) {
+		API->f_close(in);
+		return out;
+	}
+	const uint32_t bufsize = 64 * 1024;
+	char *buf = malloc(bufsize);
+	int r = buf ? 0 : -P4DOS_ENOMEM;
+	while (r == 0) {
+		int32_t n = API->f_read(in, buf, bufsize);
+		if (n <= 0) {
+			r = n;
+			break;
+		}
+		int32_t w = API->f_write(out, buf, n);
+		if (w != n)
+			r = w < 0 ? w : -P4DOS_ENOSPC;
+	}
+	free(buf);
+	API->f_close(in);
+	int c = API->f_close(out);
+	if (r == 0)
+		r = c;
+	if (r < 0)
+		API->f_unlink(dst);
+	return r;
+}
+
+typedef struct {
+	const char *dest;
+	int dest_is_dir;
+	int copied;
+} copy_ctx_t;
+
+static int copy_one(const char *path, const char *name, void *vctx)
+{
+	copy_ctx_t *c = vctx;
+	char dst[300];
+	if (c->dest_is_dir)
+		join(dst, sizeof(dst), c->dest, name);
+	else
+		snprintf(dst, sizeof(dst), "%s", c->dest);
+	char a[300], b[300];
+	if (API->path_full(path, a, sizeof(a)) == 0 && API->path_full(dst, b, sizeof(b)) == 0 && !strcasecmp(a, b)) {
+		printf("File cannot be copied onto itself\n");
+		return 0;
+	}
+	printf("%s\n", name);
+	int r = copy_file(path, dst);
+	if (r < 0)
+		printf("%s\n", API->strerror(-r));
+	else
+		c->copied++;
+	return 0;
+}
+
+static int cmd_copy(int argc, char **argv)
+{
+	if (argc < 2) {
+		printf("Required parameter missing\n");
+		return 1;
+	}
+	copy_ctx_t c = { .dest = argc > 2 ? argv[2] : ".", .copied = 0 };
+	char dfull[300];
+	c.dest_is_dir = API->path_full(c.dest, dfull, sizeof(dfull)) == 0 && (is_dir(dfull) || (strlen(c.dest) == 2 && c.dest[1] == ':'));
+	if (c.dest_is_dir)
+		c.dest = dfull;
+	int r = for_each(argv[1], copy_one, &c, 0);
+	if (r < 0) {
+		err(r);
+		return 1;
+	}
+	printf("%9d file(s) copied\n", c.copied);
+	return c.copied ? 0 : 1;
+}
+
+static int cmd_ren(int argc, char **argv)
+{
+	if (argc < 3) {
+		printf("Required parameter missing\n");
+		return 1;
+	}
+	/* the new name is in the old one's directory, as in DOS */
+	char full[300], dir[300], pat[128], dst[300];
+	API->path_full(argv[1], full, sizeof(full));
+	split_path(full, dir, sizeof(dir), pat, sizeof(pat));
+	if (strpbrk(argv[2], "\\:"))
+		snprintf(dst, sizeof(dst), "%s", argv[2]);
+	else
+		join(dst, sizeof(dst), dir, argv[2]);
+	int r = API->f_rename(full, dst);
+	if (r < 0) {
+		printf(r == -P4DOS_EEXIST ? "Duplicate file name or file not found\n" : "%s\n", API->strerror(-r));
+		return 1;
+	}
+	return 0;
+}
+
+static int cmd_type(int argc, char **argv)
+{
+	if (argc < 2) {
+		printf("Required parameter missing\n");
+		return 1;
+	}
+	int fd = API->f_open(argv[1], P4DOS_O_RDONLY);
+	if (fd < 0) {
+		err(fd);
+		return 1;
+	}
+	char buf[512];
+	int32_t n;
+	while ((n = API->f_read(fd, buf, sizeof(buf))) > 0) {
+		for (int i = 0; i < n; i++)
+			if (buf[i] == 0x1A) {   /* DOS end of file */
+				n = i;
+				break;
+			}
+		API->con_write(buf, n);
+		if (interrupted())
+			break;
+	}
+	API->f_close(fd);
+	return 0;
+}
+
+static int cmd_ver(void)
+{
+	p4dos_sysinfo_t si = { .size = sizeof(si) };
+	API->sysinfo(&si);
+	printf("\nP4-DOS Version %s  (BIOS %s, API %lu)\n", OS_VERSION, si.bios_version, (unsigned long)si.api_version);
+	printf("%s, %lu cores at %lu MHz\n\n", si.board, (unsigned long)si.cores, (unsigned long)si.cpu_mhz);
+	return 0;
+}
+
+static int cmd_vol(int argc, char **argv)
+{
+	int d = argc > 1 ? toupper((unsigned char)argv[1][0]) : API->drv_get();
+	p4dos_drive_info_t di = { .size = sizeof(di) };
+	int r = API->drv_info(d, &di);
+	if (r < 0) {
+		err(r);
+		return 1;
+	}
+	if (di.label[0])
+		printf(" Volume in drive %c is %s\n", d, di.label);
+	else
+		printf(" Volume in drive %c has no label\n", d);
+	char t[24], f[24];
+	fmt_num(t, sizeof(t), di.total_bytes);
+	fmt_num(f, sizeof(f), di.free_bytes);
+	printf(" %s, %s bytes total, %s bytes free\n", di.fs_type, t, f);
+	return 0;
+}
+
+static int cmd_mem(void)
+{
+	p4dos_mem_info_t m = { .size = sizeof(m) };
+	API->mem_info(&m);
+	char a[24], b[24], c[24], d[24], e[24];
+	fmt_num(a, sizeof(a), m.internal_total);
+	fmt_num(b, sizeof(b), m.internal_free);
+	fmt_num(c, sizeof(c), m.psram_total);
+	fmt_num(d, sizeof(d), m.psram_free);
+	fmt_num(e, sizeof(e), m.psram_largest);
+	printf("\nMemory Type        Total          Free\n");
+	printf("----------------  -------------  -------------\n");
+	printf("Internal RAM      %13s  %13s\n", a, b);
+	printf("PSRAM             %13s  %13s\n", c, d);
+	printf("\nLargest executable program size  %13s bytes\n\n", e);
+	return 0;
+}
+
+static const char *s_days[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+
+static int cmd_date(int argc, char **argv)
+{
+	p4dos_time_t t = { .size = sizeof(t) };
+	API->time_get(&t);
+	char line[LINE];
+	const char *in = argc > 1 ? argv[1] : NULL;
+	if (!in) {
+		printf("Current date is %s %02u/%02u/%04u\nEnter new date (dd-mm-yyyy): ", s_days[t.weekday % 7], t.day, t.month, t.year);
+		fflush(stdout);
+		if (API->con_readline(line, sizeof(line)) <= 0)
+			return 0;
+		in = line;
+	}
+	unsigned d, m, y;
+	if (sscanf(in, "%u%*[-/.]%u%*[-/.]%u", &d, &m, &y) != 3) {
+		printf("Invalid date\n");
+		return 1;
+	}
+	if (y < 100)
+		y += 2000;
+	t.day = d;
+	t.month = m;
+	t.year = y;
+	if (API->time_set(&t) < 0) {
+		printf("Invalid date\n");
+		return 1;
+	}
+	return 0;
+}
+
+static int cmd_time(int argc, char **argv)
+{
+	p4dos_time_t t = { .size = sizeof(t) };
+	API->time_get(&t);
+	char line[LINE];
+	const char *in = argc > 1 ? argv[1] : NULL;
+	if (!in) {
+		printf("Current time is %02u:%02u:%02u\nEnter new time: ", t.hour, t.minute, t.second);
+		fflush(stdout);
+		if (API->con_readline(line, sizeof(line)) <= 0)
+			return 0;
+		in = line;
+	}
+	unsigned h, m, s = 0;
+	if (sscanf(in, "%u:%u:%u", &h, &m, &s) < 2) {
+		printf("Invalid time\n");
+		return 1;
+	}
+	t.hour = h;
+	t.minute = m;
+	t.second = s;
+	if (API->time_set(&t) < 0) {
+		printf("Invalid time\n");
+		return 1;
+	}
+	return 0;
+}
+
+static int cmd_set(const char *rest)
+{
+	if (!rest || !*rest) {
+		char buf[300];
+		for (int i = 0; API->env_list(i, buf, sizeof(buf)) > 0; i++)
+			printf("%s\n", buf);
+		return 0;
+	}
+	const char *eq = strchr(rest, '=');
+	if (!eq) {
+		const char *v = API->env_get(rest);
+		if (v)
+			printf("%s=%s\n", rest, v);
+		else
+			printf("Environment variable %s not defined\n", rest);
+		return v ? 0 : 1;
+	}
+	char name[64];
+	snprintf(name, sizeof(name), "%.*s", (int)(eq - rest), rest);
+	int r = API->env_set(name, eq + 1);
+	if (r < 0) {
+		printf("Out of environment space\n");
+		return 1;
+	}
+	return 0;
+}
+
+static int cmd_help(void)
+{
+	printf("P4-DOS internal commands:\n"
+	       "  CD / CHDIR [path]     show or change the current directory\n"
+	       "  CLS                   clear the screen\n"
+	       "  COPY src [dest]       copy files (wildcards allowed)\n"
+	       "  DATE [dd-mm-yyyy]     show or set the date\n"
+	       "  DEL / ERASE files     delete files (wildcards allowed)\n"
+	       "  DIR [path] [/W] [/P] [/A]  list files\n"
+	       "  ECHO [ON|OFF|text]    show text, or turn command echo on/off\n"
+	       "  EXIT                  leave the command interpreter\n"
+	       "  KEYB [UK|IT|US]       keyboard layout\n"
+	       "  MD / MKDIR dir        make a directory\n"
+	       "  MEM                   show memory\n"
+	       "  PATH [dirs]           show or set the program search path\n"
+	       "  PAUSE                 wait for a key\n"
+	       "  PROMPT [text]         set the prompt ($P path, $G >, $N drive, $D date, $T time)\n"
+	       "  REBOOT                restart the computer\n"
+	       "  REM                   comment (in batch files)\n"
+	       "  REN / RENAME old new  rename a file\n"
+	       "  RD / RMDIR dir        remove an empty directory\n"
+	       "  SET [name[=value]]    show or set environment variables\n"
+	       "  TIME [hh:mm[:ss]]     show or set the time\n"
+	       "  TYPE file             show a text file\n"
+	       "  VER                   show the version\n"
+	       "  VOL [d:]              show the volume label and space\n"
+	       "  X:                    change the current drive (C: SD card, D: USB drive)\n"
+	       "Programs (.ELF) and batch files (.BAT) run by name.\n");
+	return 0;
+}
+
+/* ---------------- running ---------------- */
+
+static int run_batch(const char *path, int argc, char **argv);
+
+static int ends_with(const char *s, const char *ext)
+{
+	const size_t n = strlen(s), m = strlen(ext);
+	return n >= m && !strcasecmp(s + n - m, ext);
+}
+
+/* finds a .BAT for name (as given, with .BAT, along PATH); 1 if found */
+static int find_batch(const char *name, char *out, size_t max)
+{
+	p4dos_stat_t st = { .size = sizeof(st) };
+	char cand[300];
+	const int with_ext = ends_with(name, ".BAT");
+	snprintf(cand, sizeof(cand), with_ext ? "%s" : "%s.BAT", name);
+	if (API->f_stat(cand, &st) == 0 && !(st.attr & P4DOS_ATTR_DIR)) {
+		snprintf(out, max, "%s", cand);
+		return 1;
+	}
+	if (strpbrk(name, "\\:/"))
+		return 0;
+	const char *pe = API->env_get("PATH");
+	while (pe && *pe) {
+		const char *e = strchr(pe, ';');
+		const int n = e ? (int)(e - pe) : (int)strlen(pe);
+		snprintf(cand, sizeof(cand), "%.*s\\%s%s", n, pe, name, with_ext ? "" : ".BAT");
+		if (n && API->f_stat(cand, &st) == 0 && !(st.attr & P4DOS_ATTR_DIR)) {
+			snprintf(out, max, "%s", cand);
+			return 1;
+		}
+		pe = e ? e + 1 : NULL;
+	}
+	return 0;
+}
+
+static int run_external(int argc, char **argv)
+{
+	char bat[300];
+	if (!ends_with(argv[0], ".ELF") && find_batch(argv[0], bat, sizeof(bat)))
+		return run_batch(bat, argc, argv);
+	int r = API->exec(argv[0], argc, argv);
+	if (r == -P4DOS_ENOENT) {
+		printf("Bad command or file name\n");
+		return 1;
+	}
+	if (r < 0) {
+		err(r);
+		return 1;
+	}
+	/* a program may leave the colours or the cursor changed */
+	API->con_cursor(1);
+	return r;
+}
+
+static int split_args(char *line, char **argv)
+{
+	int argc = 0;
+	char *p = line;
+	while (*p && argc < MAX_ARGS - 1) {
+		while (*p == ' ' || *p == '\t')
+			p++;
+		if (!*p)
+			break;
+		if (*p == '"') {
+			argv[argc++] = ++p;
+			while (*p && *p != '"')
+				p++;
+		} else {
+			argv[argc++] = p;
+			while (*p && *p != ' ' && *p != '\t')
+				p++;
+		}
+		if (*p)
+			*p++ = 0;
+	}
+	argv[argc] = NULL;
+	return argc;
+}
+
+static const char *s_internal[] = {
+	"CD", "CHDIR", "CLS", "COPY", "DATE", "DEL", "ERASE", "DIR", "ECHO", "EXIT", "HELP", "KEYB",
+	"MD", "MKDIR", "MEM", "PATH", "PAUSE", "PROMPT", "REBOOT", "REM", "REN", "RENAME", "RD",
+	"RMDIR", "SET", "TIME", "TYPE", "VER", "VOL", NULL
+};
+
+static int execute(char *line);
+
+/* %0-%9 in batch lines, %NAME% from the environment */
+static void expand(const char *in, char *out, size_t max, int argc, char **argv)
+{
+	size_t o = 0;
+	while (*in && o < max - 1) {
+		if (in[0] == '%' && in[1] == '%') {
+			out[o++] = '%';
+			in += 2;
+		} else if (in[0] == '%' && isdigit((unsigned char)in[1]) && argv) {
+			const int i = in[1] - '0';
+			if (i < argc)
+				for (const char *a = argv[i]; *a && o < max - 1; a++)
+					out[o++] = *a;
+			in += 2;
+		} else if (in[0] == '%' && strchr(in + 1, '%')) {
+			const char *e = strchr(in + 1, '%');
+			char name[64];
+			snprintf(name, sizeof(name), "%.*s", (int)(e - in - 1), in + 1);
+			const char *v = API->env_get(name);
+			if (v)
+				for (; *v && o < max - 1; v++)
+					out[o++] = *v;
+			in = e + 1;
+		} else {
+			out[o++] = *in++;
+		}
+	}
+	out[o] = 0;
+}
+
+static int run_batch(const char *path, int argc, char **argv)
+{
+	if (s_batch_depth > 8) {
+		printf("Batch nesting too deep\n");
+		return 1;
+	}
+	FILE *f = fopen(path, "r");
+	if (!f) {
+		printf("Batch file missing\n");
+		return 1;
+	}
+	s_batch_depth++;
+	char raw[LINE * 2], line[LINE * 2];
+	while (!s_exit && fgets(raw, sizeof(raw), f)) {
+		raw[strcspn(raw, "\r\n")] = 0;
+		char *l = raw;
+		while (*l == ' ' || *l == '\t')
+			l++;
+		if (!*l || *l == ':')
+			continue;
+		int quiet = 0;
+		if (*l == '@') {
+			quiet = 1;
+			l++;
+		}
+		expand(l, line, sizeof(line), argc, argv);
+		if (s_echo && !quiet) {
+			char cwd[300];
+			API->dir_get(0, cwd, sizeof(cwd));
+			printf("%s>%s\n", cwd, line);
+		}
+		s_errorlevel = execute(line);
+		if (interrupted()) {
+			printf("Terminate batch job (Y/N)? Y\n");
+			break;
+		}
+	}
+	fclose(f);
+	s_batch_depth--;
+	return s_errorlevel;
+}
+
+/* returns the command's exit status */
+static int execute(char *line)
+{
+	while (*line == ' ' || *line == '\t')
+		line++;
+	if (!*line)
+		return 0;
+
+	/* "CD.." "DIR/W" "CD\": split an internal command glued to its argument */
+	char glued[LINE * 2 + 2];
+	{
+		int n = 0;
+		while (isalpha((unsigned char)line[n]))
+			n++;
+		if (n && (line[n] == '.' || line[n] == '\\' || line[n] == '/')) {
+			for (int i = 0; s_internal[i]; i++)
+				if ((int)strlen(s_internal[i]) == n && !strncasecmp(line, s_internal[i], n)) {
+					snprintf(glued, sizeof(glued), "%.*s %s", n, line, line + n);
+					line = glued;
+					break;
+				}
+		}
+	}
+
+	/* commands that take the raw rest of the line */
+	char word[16];
+	int wn = 0;
+	while (line[wn] && line[wn] != ' ' && line[wn] != '\t' && wn < 15) {
+		word[wn] = line[wn];
+		wn++;
+	}
+	word[wn] = 0;
+	const char *rest = line + wn;
+	while (*rest == ' ' || *rest == '\t')
+		rest++;
+
+	if (!strcasecmp(word, "REM"))
+		return 0;
+	if (!strcasecmp(word, "ECHO") || !strncasecmp(line, "ECHO.", 5)) {
+		if (!strncasecmp(line, "ECHO.", 5))
+			printf("%s\n", line + 5);
+		else if (!*rest)
+			printf("ECHO is %s\n", s_echo ? "on" : "off");
+		else if (!strcasecmp(rest, "ON"))
+			s_echo = 1;
+		else if (!strcasecmp(rest, "OFF"))
+			s_echo = 0;
+		else
+			printf("%s\n", rest);
+		return 0;
+	}
+	if (!strcasecmp(word, "SET"))
+		return cmd_set(rest);
+	if (!strcasecmp(word, "PATH")) {
+		if (!*rest) {
+			const char *p = API->env_get("PATH");
+			printf(p ? "PATH=%s\n" : "No Path\n", p);
+		} else {
+			API->env_set("PATH", strcmp(rest, ";") ? rest : NULL);
+		}
+		return 0;
+	}
+	if (!strcasecmp(word, "PROMPT")) {
+		API->env_set("PROMPT", *rest ? rest : "$P$G");
+		return 0;
+	}
+
+	char buf[LINE * 2 + 2];
+	snprintf(buf, sizeof(buf), "%s", line);
+	char *argv[MAX_ARGS];
+	int argc = split_args(buf, argv);
+	if (!argc)
+		return 0;
+	const char *c = argv[0];
+
+	if (strlen(c) == 2 && c[1] == ':' && isalpha((unsigned char)c[0])) {
+		int r = API->drv_set(c[0]);
+		if (r < 0) {
+			printf("%s reading drive %c\n", API->strerror(-r), toupper((unsigned char)c[0]));
+			return 1;
+		}
+		return 0;
+	}
+	if (!strcasecmp(c, "DIR")) return cmd_dir(argc, argv);
+	if (!strcasecmp(c, "CD") || !strcasecmp(c, "CHDIR")) return cmd_cd(argc, argv);
+	if (!strcasecmp(c, "MD") || !strcasecmp(c, "MKDIR")) return cmd_md(argc, argv);
+	if (!strcasecmp(c, "RD") || !strcasecmp(c, "RMDIR")) return cmd_rd(argc, argv);
+	if (!strcasecmp(c, "DEL") || !strcasecmp(c, "ERASE")) return cmd_del(argc, argv);
+	if (!strcasecmp(c, "COPY")) return cmd_copy(argc, argv);
+	if (!strcasecmp(c, "REN") || !strcasecmp(c, "RENAME")) return cmd_ren(argc, argv);
+	if (!strcasecmp(c, "TYPE")) return cmd_type(argc, argv);
+	if (!strcasecmp(c, "CLS")) { API->con_clear(); return 0; }
+	if (!strcasecmp(c, "VER")) return cmd_ver();
+	if (!strcasecmp(c, "VOL")) return cmd_vol(argc, argv);
+	if (!strcasecmp(c, "MEM")) return cmd_mem();
+	if (!strcasecmp(c, "DATE")) return cmd_date(argc, argv);
+	if (!strcasecmp(c, "TIME")) return cmd_time(argc, argv);
+	if (!strcasecmp(c, "HELP") || !strcmp(c, "?")) return cmd_help();
+	if (!strcasecmp(c, "EXIT")) { s_exit = 1; return 0; }
+	if (!strcasecmp(c, "REBOOT")) API->reboot();
+	if (!strcasecmp(c, "PAUSE")) {
+		printf("Press any key to continue . . .");
+		fflush(stdout);
+		API->con_getkey();
+		printf("\n");
+		return 0;
+	}
+	if (!strcasecmp(c, "KEYB")) {
+		if (argc > 1 && API->kbd_layout(argv[1]) < 0) {
+			printf("Invalid keyboard code (UK, IT, US)\n");
+			return 1;
+		}
+		printf("Keyboard layout: %s\n", API->kbd_layout_name());
+		return 0;
+	}
+	return run_external(argc, argv);
+}
+
+static void show_prompt(void)
+{
+	const char *p = API->env_get("PROMPT");
+	if (!p)
+		p = "$P$G";
+	char cwd[300];
+	p4dos_time_t t = { .size = sizeof(t) };
+	for (; *p; p++) {
+		if (*p != '$' || !p[1]) {
+			putchar(*p);
+			continue;
+		}
+		switch (toupper((unsigned char)*++p)) {
+		case 'P': API->dir_get(0, cwd, sizeof(cwd)); printf("%s", cwd); break;
+		case 'N': putchar(API->drv_get()); break;
+		case 'G': putchar('>'); break;
+		case 'L': putchar('<'); break;
+		case 'B': putchar('|'); break;
+		case 'Q': putchar('='); break;
+		case '$': putchar('$'); break;
+		case '_': putchar('\n'); break;
+		case 'D': API->time_get(&t); printf("%02u/%02u/%04u", t.day, t.month, t.year); break;
+		case 'T': API->time_get(&t); printf("%02u:%02u:%02u", t.hour, t.minute, t.second); break;
+		case 'V': printf("P4-DOS %s", OS_VERSION); break;
+		default: break;
+		}
+	}
+	fflush(stdout);
+}
+
+int main(int argc, char **argv)
+{
+	(void)argc;
+	(void)argv;
+	p4dos_sysinfo_t si = { .size = sizeof(si) };
+	API->sysinfo(&si);
+
+	attr(P4DOS_ATTR(P4DOS_LIGHTCYAN, P4DOS_BLACK));
+	printf("P4-DOS %s", OS_VERSION);
+	attr(P4DOS_ATTR(P4DOS_LIGHTGRAY, P4DOS_BLACK));
+	printf("  -  type HELP for the list of commands\n\n");
+
+	/* AUTOEXEC.BAT on the boot drive */
+	char autoexec[32];
+	snprintf(autoexec, sizeof(autoexec), "%c:\\AUTOEXEC.BAT", si.boot_drive ? si.boot_drive : 'C');
+	p4dos_stat_t st = { .size = sizeof(st) };
+	if (API->f_stat(autoexec, &st) == 0) {
+		char *av[] = { autoexec, NULL };
+		run_batch(autoexec, 1, av);
+		s_echo = 1;
+	}
+
+	char line[LINE];
+	while (!s_exit) {
+		show_prompt();
+		int n = API->con_readline(line, sizeof(line));
+		if (n <= 0)
+			continue;
+		s_errorlevel = execute(line);
+		printf("\n");
+	}
+	return 0;
+}

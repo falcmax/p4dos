@@ -1,0 +1,94 @@
+/*
+ * P4-DOS BIOS internal interfaces (not part of the program ABI).
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+#include "p4dos.h"
+
+#define BIOS_VERSION   "0.1"
+#define BIOS_BOARD     "Olimex ESP32-P4-PC"
+
+/* ---- console.c: HDMI 80x25 text + serial mirror ---- */
+void con_init(void);
+bool con_hdmi_ok(void);
+void con_write(const char *s, uint32_t len);
+void con_puts(const char *s);
+void con_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+int con_getkey(void);
+int con_getkey_timeout(uint32_t ms);        /* -1 on timeout */
+int con_kbhit(void);
+void con_push_key(int key);                 /* from the keyboard and the serial port */
+void con_flush_keys(void);
+bool con_push_key_nowait(int key);         /* never blocks (USB task) */
+int con_pending_keys(void);
+void con_clear(void);
+void con_gotoxy(int x, int y);
+void con_getxy(int *x, int *y);
+void con_setattr(uint8_t attr);
+uint8_t con_getattr(void);
+void con_size(int *cols, int *rows);
+void con_cursor(int visible);
+int con_readline(char *buf, int max);
+void con_serial_echo(bool on);              /* false: screen output not mirrored to serial */
+void con_serial_raw(const char *s, int n);  /* serial only, not shown on screen */
+
+/* ---- kbd.c: USB keyboard (TinyUSB host task) ---- */
+void kbd_init(void);                        /* also starts the USB host */
+int kbd_set_layout(const char *name);
+const char *kbd_layout_name(void);
+void kbd_stats(void);
+
+/* ---- disk.c: C: microSD, D: USB drive ---- */
+void disk_init(void);
+bool disk_present(int letter);
+int disk_fat_drive(int letter);             /* FatFs drive number or -1 */
+int disk_info(int letter, p4dos_drive_info_t *info);
+void disk_wait_usb(uint32_t ms);
+
+/* ---- dosfs.c: DOS paths, files, directories ---- */
+void dosfs_init(void);
+int dosfs_full(const char *path, char *out, uint32_t max);   /* "C:\A\B" */
+int dosfs_fatpath(const char *path, char *out, uint32_t max);/* "0:/A/B" */
+int dosfs_errno(int fresult);
+const char *dosfs_strerror(int err);
+void dosfs_close_owned(void *owner);
+int dosfs_read_file(const char *path, uint8_t **data, uint32_t *size);  /* PSRAM buffer */
+extern const p4dos_api_t bios_api;
+int api_open(const char *path, int flags);
+int api_close(int fd);
+int32_t api_read(int fd, void *buf, uint32_t n);
+int32_t api_write(int fd, const void *buf, uint32_t n);
+int32_t api_lseek(int fd, int32_t off, int whence);
+int api_stat(const char *path, p4dos_stat_t *st);
+int api_fstat(int fd, p4dos_stat_t *st);
+int api_unlink(const char *path);
+int api_rename(const char *from, const char *to);
+int api_mkdir(const char *path);
+int api_rmdir(const char *path);
+int api_fsync(int fd);
+int api_dopen(const char *path);
+int api_dread(int dh, p4dos_dirent_t *e);
+int api_dclose(int dh);
+int api_drv_get(void);
+int api_drv_set(int letter);
+int api_dir_get(int letter, char *buf, uint32_t max);
+int api_dir_set(const char *path);
+
+/* ---- loader.c: processes ---- */
+typedef struct proc proc_t;
+void loader_init(void);
+proc_t *proc_current(void);                 /* NULL for BIOS tasks */
+int proc_exec(const char *path, int argc, char **argv);
+void proc_exit(int code) __attribute__((noreturn));
+void *proc_alloc(uint32_t size);
+void proc_free(void *p);
+void *proc_realloc(void *p, uint32_t size);
+const char *env_get(const char *name);
+int env_set(const char *name, const char *value);
+int env_list(int index, char *buf, uint32_t max);
+
+/* ---- monitor.c: serial/keyboard BIOS monitor ---- */
+void monitor_run(void);
