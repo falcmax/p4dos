@@ -22,7 +22,12 @@
 #define M_RALT   0x40   /* AltGr */
 
 static volatile uint8_t s_mods;
-static volatile bool s_caps, s_num = true;
+static volatile bool s_caps, s_num = true, s_scroll;
+
+static void leds_update(void)
+{
+	usb_hid_set_leds((s_num ? 1 : 0) | (s_caps ? 2 : 0) | (s_scroll ? 4 : 0));
+}
 static volatile int s_layout = 2;   /* 0 = IT, 1 = US, 2 = UK */
 static const char *const s_names[] = { "IT", "US", "UK" };
 static volatile int s_repeat_key;
@@ -180,8 +185,9 @@ static void key_event(const hid_ev_t *ev)
 			s_repeat_key = 0;
 		return;
 	}
-	if (u == 0x39) { s_caps = !s_caps; return; }
-	if (u == 0x53) { s_num = !s_num; return; }
+	if (u == 0x39) { s_caps = !s_caps; leds_update(); return; }
+	if (u == 0x53) { s_num = !s_num; leds_update(); return; }
+	if (u == 0x47) { s_scroll = !s_scroll; leds_update(); return; }
 
 	const uint8_t m = s_mods;
 	if ((m & (M_LCTRL | M_RCTRL)) && (m & (M_LALT | M_RALT)) && (u == 0x4C || u == 0x63))
@@ -264,6 +270,7 @@ void kbd_init(void)
 	}
 	s_layout = l <= 2 ? l : 2;
 	xTaskCreatePinnedToCore(repeat_task, "kbd_repeat", 2048, NULL, 5, &s_repeat_task, 0);
+	leds_update();   /* Num Lock on at start, as on a PC */
 	usb_hid_set_event_hook(key_event);
 	xTaskCreatePinnedToCore(usb_hid_task, "usb_host", 4096, NULL, 5, NULL, 0);
 }

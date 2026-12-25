@@ -53,9 +53,20 @@ typedef struct {
 	uint32_t gr_ms;           /* when the last one was asked */
 	uint32_t rep_count;       /* interrupt reports so far */
 	uint32_t gr_rep_count;    /* rep_count when the GET_REPORT was asked */
+	/* keyboard LEDs: SET_REPORT(output) when they differ from s_leds */
+	uint8_t led_buf;          /* the value being sent */
+	uint8_t led_sent;         /* the keyboard's LEDs as last set (0xFF: unknown) */
+	bool led_pending;
+	uint32_t led_ms;          /* when the last request was sent (retry pacing) */
 } hid_slot_t;
 
 static hid_slot_t s_hid[MAX_HID];
+static volatile uint8_t s_leds;   /* HID LED bits wanted on every keyboard */
+
+void usb_hid_set_leds(uint8_t leds)
+{
+	s_leds = leds;   /* sent by the USB task (TinyUSB is not thread-safe) */
+}
 static QueueHandle_t hidev_event_queue = NULL;
 
 static void (*volatile s_hook)(const hid_ev_t *ev);
@@ -211,6 +222,7 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t idx, const uint8_t *desc_report,
 		return;
 	}
 	memset(s, 0, sizeof(*s));
+	s->led_sent = 0xFF;
 	s->addr = dev_addr;
 	s->inst = idx;
 	if (proto == HID_ITF_PROTOCOL_KEYBOARD) {
@@ -322,6 +334,17 @@ void tuh_hid_get_report_complete_cb(uint8_t dev_addr, uint8_t idx, uint8_t repor
 	}
 }
 
+void tuh_hid_set_report_complete_cb(uint8_t dev_addr, uint8_t idx, uint8_t report_id, uint8_t report_type, uint16_t len)
+{
+	(void)report_id; (void)report_type;
+	hid_slot_t *s = slot_find(dev_addr, idx);
+	if (!s || s->kind != HID_KIND_KEYBOARD)
+		return;
+	s->led_pending = false;
+	if (len)
+		s->led_sent = s->led_buf;   /* on failure the task loop tries again */
+}
+
 static bool keys_down(const hid_slot_t *s)
 {
 	if (s->prev_mods)
@@ -381,6 +404,15 @@ void usb_hid_task(void *arg)
 			/* this keyboard ignores SET_IDLE, and a report lost behind the hub is never sent
 			 * again: while a key is down, ask its state every 100 ms (before the 500 ms
 			 * repeat delay, so a lost release no longer repeats the key) */
+			/* keyboard LEDs (Num, Caps, Scroll Lock); a failed request is retried after 250 ms */
+			if (h->kind == HID_KIND_KEYBOARD && !h->led_pending && h->led_sent != s_leds) {
+				const uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+				if (h->led_sent == 0xFF || h->led_ms == 0 || now - h->led_ms >= 250 || h->led_buf != s_leds) {
+					h->led_buf = s_leds;
+					h->led_ms = now ? now : 1;
+					h->led_pending = tuh_hid_set_report(h->addr, h->inst, 0, HID_REPORT_TYPE_OUTPUT, &h->led_buf, 1);
+				}
+			}
 			if (KBD_GET_REPORT_RESYNC && h->kind == HID_KIND_KEYBOARD && !h->gr_pending && keys_down(h)) {
 				const uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
 				if (now - h->gr_ms >= 100) {
