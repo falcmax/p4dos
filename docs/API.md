@@ -1,4 +1,4 @@
-# P4-DOS API (versione 4)
+# P4-DOS API (versione 5)
 
 Riferimento per chi scrive programmi P4-DOS. L'unico header è `sdk/include/p4dos.h`; il BIOS
 passa al programma il puntatore alla tabella, che il crt0 dell'SDK mette in `p4dos_api`.
@@ -10,6 +10,7 @@ Il BIOS è descritto in [BIOS.md](BIOS.md), la shell in [OS.md](OS.md).
 | 2 | `net_info`, `con_mode` |
 | 3 | grafica, immagini, suono |
 | 4 | `f_redirect` (canali standard, redirezione e pipe della shell) |
+| 5 | `f_chmod`, `f_utime` (attributi e data dei file) |
 
 ## Regole dell'ABI
 
@@ -21,7 +22,7 @@ Il BIOS è descritto in [BIOS.md](BIOS.md), la shell in [OS.md](OS.md).
 - La nota del programma (`.note.p4dos`) dice la versione minima che gli serve: il loader rifiuta
   di avviarlo su un BIOS più vecchio (*Program needs API version ...*). La nota del crt0 e quella
   di `P4DOS_PROGRAM` usano `P4DOS_API_VERSION`, cioè la versione dell'SDK con cui il programma è
-  compilato: un programma compilato con l'SDK 4 vuole un BIOS con API 4 o successiva.
+  compilato: un programma compilato con l'SDK 5 vuole un BIOS con API 5 o successiva.
   `p4dos_api->version` dice la versione del BIOS su cui gira.
 
 ## Il primo programma
@@ -94,9 +95,12 @@ Gli handle 0, 1 e 2 sono stdin, stdout e stderr; i file aperti hanno handle >= 3
 | `f_unlink`, `f_rename`, `f_mkdir`, `f_rmdir` | |
 | `f_sync(fd)` | scrive su disco i dati in sospeso |
 | `f_redirect(std, fd)` (API 4) | vedi sotto |
+| `f_chmod(path, attr, mask)` (API 5) | porta gli attributi indicati in `mask` (`RDONLY`, `HIDDEN`, `SYSTEM`, `ARCHIVE`) ai valori di `attr`; gli altri restano. Vale per file e cartelle, non per la radice |
+| `f_utime(path, mtime)` (API 5) | imposta la data di modifica (ora locale, secondi dal 1970, come in `f_stat`); anni 1980-2107 |
 
 Attributi: `P4DOS_ATTR_RDONLY`, `HIDDEN`, `SYSTEM`, `DIR`, `ARCHIVE`, e `DEVICE` per un canale
-standard che è la console o NUL.
+standard che è la console o NUL. Un file in sola lettura non si apre in scrittura e non si
+cancella (`-EACCES`): prima va tolto l'attributo con `f_chmod(path, 0, P4DOS_ATTR_RDONLY)`.
 
 ### Canali standard (API 4)
 

@@ -115,6 +115,8 @@ int api_drv_set(int letter);
 int api_dir_get(int letter, char *buf, uint32_t max);
 int api_dir_set(const char *path);
 int api_redirect(int std, int fd);
+int api_chmod(const char *path, uint32_t attr, uint32_t mask);
+int api_utime(const char *path, int64_t mtime);
 
 /* ---- loader.c: processes ---- */
 typedef struct proc proc_t;

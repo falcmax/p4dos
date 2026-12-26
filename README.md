@@ -14,6 +14,10 @@ Documentazione: [BIOS](docs/BIOS.md) (avvio, SETUP, monitor, hardware, rete), [A
 (riferimento per scrivere programmi) e [sistema operativo](docs/OS.md) (comandi, batch,
 CONFIG.SYS, redirezione).
 
+Comandi su file e cartelle: `DIR`, `COPY`, `XCOPY` (alberi di cartelle, `/S /E /Y /Q /H`),
+`DEL`, `DELTREE`, `REN`, `MD`, `RD`, `ATTRIB` (+R +H +S +A, `/S`), `TREE` (`/F /A`), `TYPE`, `MORE`,
+`FIND`, `SORT`; l'elenco completo è in [OS.md](docs/OS.md).
+
 ## Struttura su disco
 
 ```

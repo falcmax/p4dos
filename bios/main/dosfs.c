@@ -407,6 +407,49 @@ int api_stat(const char *path, p4dos_stat_t *st)
 	return 0;
 }
 
+int api_chmod(const char *path, uint32_t attr, uint32_t mask)
+{
+	char fp[PATH_MAX_ + 4];
+	int r = dosfs_fatpath(path, fp, sizeof(fp));
+	if (r < 0)
+		return r;
+	if (is_root(fp))
+		return -P4DOS_EACCES;
+	mask &= AM_RDO | AM_HID | AM_SYS | AM_ARC;
+	return dosfs_errno(f_chmod(fp, (BYTE)(attr & mask), (BYTE)mask));
+}
+
+int api_utime(const char *path, int64_t mtime)
+{
+	char fp[PATH_MAX_ + 4];
+	int r = dosfs_fatpath(path, fp, sizeof(fp));
+	if (r < 0)
+		return r;
+	if (is_root(fp))
+		return -P4DOS_EACCES;
+	/* seconds since 1970 to the FAT fields (H. Hinnant's civil_from_days) */
+	int64_t days = mtime / 86400, sec = mtime % 86400;
+	if (sec < 0) {
+		sec += 86400;
+		days--;
+	}
+	days += 719468;
+	const int64_t era = (days >= 0 ? days : days - 146096) / 146097;
+	const int doe = (int)(days - era * 146097);
+	const int yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+	const int doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+	const int mp = (5 * doy + 2) / 153;
+	const int d = doy - (153 * mp + 2) / 5 + 1;
+	const int m = mp < 10 ? mp + 3 : mp - 9;
+	const int y = (int)(yoe + era * 400) + (m <= 2);
+	if (y < 1980 || y > 2107)
+		return -P4DOS_EINVAL;
+	FILINFO fi = { 0 };
+	fi.fdate = (WORD)(((y - 1980) << 9) | (m << 5) | d);
+	fi.ftime = (WORD)(((sec / 3600) << 11) | (((sec / 60) % 60) << 5) | ((sec % 60) / 2));
+	return dosfs_errno(f_utime(fp, &fi));
+}
+
 int api_fstat(int fd, p4dos_stat_t *st)
 {
 	if (!st || st->size < sizeof(p4dos_stat_t))

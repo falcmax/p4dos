@@ -26,7 +26,8 @@ extern "C" {
 #endif
 
 #define P4DOS_API_MAGIC     0x41443450u   /* "P4DA" */
-#define P4DOS_API_VERSION   4   /* 2: net_info, con_mode; 3: graphics, images, sound; 4: f_redirect */
+#define P4DOS_API_VERSION   5   /* 2: net_info, con_mode; 3: graphics, images, sound; 4: f_redirect;
+                                 * 5: f_chmod, f_utime */
 
 /* ---- ELF note identifying a P4-DOS program (section .note.p4dos) ---- */
 #define P4DOS_NOTE_NAME     "P4DOS"
@@ -408,6 +409,13 @@ typedef struct p4dos_api {
 	 * P4DOS_STD_CON or P4DOS_STD_NUL; programs it runs from then on inherit them (how the shell
 	 * does > < and |). Returns the previous setting, or an error. P4DOS_STD_QUERY only asks. */
 	int (*f_redirect)(int std, int fd);
+
+	/* ---- file attributes and dates (API 5) ---- */
+	/* Change the attributes in mask (P4DOS_ATTR_RDONLY, HIDDEN, SYSTEM, ARCHIVE) to those in
+	 * attr; the others stay. Works on files and directories. */
+	int (*f_chmod)(const char *path, uint32_t attr, uint32_t mask);
+	/* Set the modification time (seconds since 1970, local time, as f_stat gives it). */
+	int (*f_utime)(const char *path, int64_t mtime);
 } p4dos_api_t;
 
 #define P4DOS_MODE_80x25    0   /* 16x28 cells: the 8x16 font drawn large */

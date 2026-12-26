@@ -216,4 +216,7 @@ const p4dos_api_t bios_api = {
 	.snd_volume = snd_volume,
 
 	.f_redirect = api_redirect,
+
+	.f_chmod = api_chmod,
+	.f_utime = api_utime,
 };

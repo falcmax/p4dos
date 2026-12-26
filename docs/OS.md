@@ -67,12 +67,14 @@ Un comando interno attaccato al suo argomento è riconosciuto: `CD..`, `CD\`, `D
 | Comando | Descrizione |
 |---|---|
 | `X:` | cambia disco (C: microSD, D: chiavetta USB) |
+| `ATTRIB [+R\|-R] [+H\|-H] [+S\|-S] [+A\|-A] [files] [/S] [/D]` | mostra o cambia gli attributi: R sola lettura, H nascosto, S di sistema, A archivio. Senza `+`/`-` elenca i file con i loro attributi. `/S` scende nelle sottocartelle (`ATTRIB dir /S` = tutto quello che c'è sotto `dir`), `/D` include le cartelle |
 | `CALL file [argomenti]` | esegue un file batch e torna (vedi *File batch*) |
 | `CD` / `CHDIR [path]` | mostra o cambia la cartella corrente |
 | `CLS` | pulisce lo schermo |
-| `COPY src [dest]` | copia file (caratteri jolly ammessi) |
+| `COPY src [dest]` | copia file (caratteri jolly ammessi); la copia mantiene la data dell'originale |
 | `DATE [gg-mm-aaaa]` | mostra o imposta la data |
-| `DEL` / `ERASE files` | cancella file (caratteri jolly ammessi) |
+| `DEL` / `ERASE files` | cancella file (caratteri jolly ammessi); i file in sola lettura danno "Access denied" |
+| `DELTREE [/Y] path [path...]` | cancella cartelle con tutto il contenuto (anche file nascosti e in sola lettura) e file; chiede conferma per ognuno, `/Y` no. Caratteri jolly ammessi; la radice di un disco non si cancella |
 | `DIR [path] [/W] [/P] [/A]` | elenco: `/W` largo, `/P` una schermata alla volta, `/A` anche i file nascosti e di sistema |
 | `ECHO [ON\|OFF\|testo]`, `ECHO.` | mostra un testo o accende/spegne l'eco dei comandi; `ECHO.` scrive una riga vuota |
 | `EXIT` | esce dall'interprete (il BIOS chiede di riavviare) |
@@ -99,12 +101,31 @@ Un comando interno attaccato al suo argomento è riconosciuto: `CD..`, `CD\`, `D
 | `SHIFT` | sposta gli argomenti del batch: `%2` diventa `%1` |
 | `SORT [/R] [/+n] [file]` | righe in ordine senza distinguere maiuscole e minuscole; `/R` inverso, `/+n` dalla colonna n |
 | `TIME [hh:mm[:ss]]` | mostra o imposta l'ora |
+| `TREE [path] [/F] [/A]` | disegna l'albero delle cartelle; `/F` anche i file, `/A` con caratteri ASCII invece delle linee CP437 |
 | `TYPE file [/P]` | mostra un file di testo (`/P` una schermata alla volta) |
 | `VER` | versione di P4-DOS, del BIOS e delle API |
 | `VOL [d:]` | etichetta e spazio di un disco |
 | `VOLUME [0-100]` | mostra o imposta il volume del suono |
+| `XCOPY src [dest] [/S] [/E] [/Y] [/-Y] [/Q] [/H]` | copia file e alberi di cartelle (vedi sotto) |
 
-Ctrl+C o Esc interrompono gli elenchi lunghi (`DIR`, `TYPE`, `FIND`, `MORE`).
+Ctrl+C o Esc interrompono gli elenchi lunghi (`DIR`, `TYPE`, `FIND`, `MORE`, `TREE`) e `XCOPY`.
+
+### XCOPY
+
+- `src` è un file, un modello con caratteri jolly (`\DOC\*.TXT`) o una cartella (vuol dire
+  tutto il suo contenuto). `dest` è per default la cartella corrente.
+- La destinazione è una cartella se esiste già, se finisce con `\`, se `src` è una cartella o
+  contiene caratteri jolly, o con `/S`. Le cartelle mancanti vengono create. Per un solo file verso
+  un nome che non esiste, XCOPY chiede se è un file (F) o una cartella (D).
+- `/S` copia anche le sottocartelle (solo quelle con file), `/E` anche quelle vuote.
+- Un file che esiste già fa chiedere `Overwrite ... (Yes/No/All)?`; `/Y` sovrascrive senza
+  chiedere (anche i file in sola lettura), `/-Y` torna a chiedere.
+- `/Q` non mostra i nomi dei file copiati; `/H` copia anche i file nascosti e di sistema, che
+  altrimenti vengono saltati.
+- Le copie mantengono la data degli originali; gli attributi no (la copia ha solo A).
+- Copiare una cartella dentro se stessa con `/S` dà `Cannot perform a cyclic copy`.
+- Stato di uscita (`ERRORLEVEL`), come in MS-DOS: 0 copiato, 1 nessun file trovato, 2 interrotto
+  con Ctrl+C, 4 parametri sbagliati o percorso inesistente, 5 errore di scrittura.
 
 ## Programmi e file batch
 

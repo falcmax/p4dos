@@ -4,7 +4,7 @@ Il BIOS è il firmware in flash dell'Olimex ESP32-P4-PC (`bios/`, progetto ESP-I
 la scheda, gestisce l'hardware e offre ai programmi la tabella delle API (vedi [API.md](API.md)).
 Il sistema operativo vero e proprio, l'interprete dei comandi, sta su disco (vedi [OS.md](OS.md)).
 
-Versione: BIOS 0.3, API 4.
+Versione: BIOS 0.3, API 5.
 
 ## Hardware gestito
 
@@ -121,6 +121,8 @@ distinte. Ogni disco ha la sua cartella corrente, come in DOS.
   aperto e viene chiuso quando il processo termina.
 - Gli handle 0, 1 e 2 di ogni processo sono la console, un file o NUL (redirezione, API 4).
 - Le date dei file sono in ora locale secondo il fuso del SETUP.
+- Attributi (sola lettura, nascosto, di sistema, archivio) e data dei file si cambiano con
+  `f_chmod` e `f_utime` (API 5); FatFs rifiuta di scrivere o cancellare i file in sola lettura.
 
 ## Programmi e processi
 
