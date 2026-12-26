@@ -5227,7 +5227,12 @@ static int SFTP_SetFileAttributes(WOLFSSH* ssh,
 
     /* check if size attribute present */
     if (atr->flags & WOLFSSH_FILEATRB_SIZE) {
-        /* @TODO set file size */
+#ifdef WOLFSSH_P4DOS
+        /* P4DOS: OpenSSH's scp (SFTP mode) overwrites without TRUNC and sets the size at the
+         * end; ignoring it left the tail of a longer old file */
+        if (atr->sz[1] != 0 || truncate(name, (off_t)atr->sz[0]) != 0)
+            return WS_BAD_FILE_E;
+#endif
     }
 
     /* check if uid and gid attribute present */
@@ -5268,7 +5273,12 @@ static int SFTP_SetFileAttributesHandle(WOLFSSH* ssh,
 
     /* check if size attribute present */
     if (atr->flags & WOLFSSH_FILEATRB_SIZE) {
-        /* @TODO set file size */
+#ifdef WOLFSSH_P4DOS
+        /* P4DOS: OpenSSH's scp (SFTP mode) overwrites without TRUNC and sets the size at the
+         * end; ignoring it left the tail of a longer old file */
+        if (atr->sz[1] != 0 || ftruncate(handle, (off_t)atr->sz[0]) != 0)
+            return WS_BAD_FILE_E;
+#endif
     }
 
     /* check if uid and gid attribute present */

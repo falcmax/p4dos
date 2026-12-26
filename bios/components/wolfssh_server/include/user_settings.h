@@ -65,4 +65,8 @@ extern int p4_rand_block(unsigned char *output, unsigned int sz);
 #define WMKDIR(fs,p,m) mkdir((p),(m))
 #define WCHDIR(fs,p)   (-1)        /* no current directory in ESP-IDF */
 
+/* P4-DOS patches in wolfssh/src (SETSTAT size -> truncate) */
+#define WOLFSSH_P4DOS
+#include <unistd.h>
+
 #endif
