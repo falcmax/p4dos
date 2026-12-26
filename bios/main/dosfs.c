@@ -187,18 +187,20 @@ static bool is_root(const char *fatpath)
 	return fatpath[2] == '/' && fatpath[3] == 0;
 }
 
+/* FAT date and time to the API's "seconds since 1970, local time": the fields as they are,
+ * no time zone applied (mktime would apply the BIOS TZ and programs would show UTC) */
 static int64_t fat_time(WORD fdate, WORD ftime)
 {
-	struct tm tm = {
-		.tm_year = ((fdate >> 9) & 0x7F) + 80,
-		.tm_mon = ((fdate >> 5) & 0x0F) - 1,
-		.tm_mday = fdate & 0x1F,
-		.tm_hour = (ftime >> 11) & 0x1F,
-		.tm_min = (ftime >> 5) & 0x3F,
-		.tm_sec = (ftime & 0x1F) * 2,
-		.tm_isdst = -1,
-	};
-	return (int64_t)mktime(&tm);
+	int y = ((fdate >> 9) & 0x7F) + 1980, m = (fdate >> 5) & 0x0F, d = fdate & 0x1F;
+	if (m < 1 || m > 12 || d < 1)
+		return 0;
+	/* days from 1970-01-01 (H. Hinnant's days_from_civil) */
+	y -= m <= 2;
+	const int era = y / 400, yoe = y - era * 400;
+	const int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+	const int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	const int64_t days = (int64_t)era * 146097 + doe - 719468;
+	return days * 86400 + ((ftime >> 11) & 0x1F) * 3600 + ((ftime >> 5) & 0x3F) * 60 + (ftime & 0x1F) * 2;
 }
 
 /* ---------------- files ---------------- */

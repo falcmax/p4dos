@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#include <stdlib.h>
 #include <time.h>
 #include <sys/time.h>
 #include "freertos/FreeRTOS.h"
@@ -39,6 +40,8 @@ static const bios_setup_t s_defaults = {
 	.net_enable = 1,
 	.ssh_enable = 1,
 	.video_mode = 0,
+	.ntp_enable = 1,
+	.time_zone = 2,
 };
 
 /* ---------------- choices ---------------- */
@@ -57,6 +60,16 @@ static const uint16_t v_rate[] = { 33, 50, 67, 100 };
 static const char *const c_layout[] = { "Italian (IT)", "US English (US)", "UK English (UK)" };
 static const char *const s_layout_code[] = { "IT", "US", "UK" };
 static const char *const c_vmode[] = { "80x25", "160x45", "160x60", "160x80" };
+/* time zones: the name shown, and the POSIX TZ rule (daylight saving included) */
+static const char *const c_tz[] = {
+	"UTC", "UK, Ireland, Portugal", "Central Europe", "Eastern Europe", "Moscow", "India", "China",
+	"Japan", "Australia East", "US Eastern", "US Central", "US Mountain", "US Pacific", "Brazil East",
+};
+static const char *const v_tz[] = {
+	"UTC0", "GMT0BST,M3.5.0/1,M10.5.0", "CET-1CEST,M3.5.0,M10.5.0/3", "EET-2EEST,M3.5.0/3,M10.5.0/4",
+	"MSK-3", "IST-5:30", "CST-8", "JST-9", "AEST-10AEDT,M10.1.0,M4.1.0/3", "EST5EDT,M3.2.0,M11.1.0",
+	"CST6CDT,M3.2.0,M11.1.0", "MST7MDT,M3.2.0,M11.1.0", "PST8PDT,M3.2.0,M11.1.0", "<-03>3",
+};
 
 #define N(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
@@ -70,6 +83,8 @@ static void sanitize(bios_setup_t *s)
 	if (s->typ_delay >= N(c_delay)) s->typ_delay = s_defaults.typ_delay;
 	if (s->typ_rate >= N(c_rate)) s->typ_rate = s_defaults.typ_rate;
 	if (s->video_mode >= N(c_vmode)) s->video_mode = s_defaults.video_mode;
+	if (s->time_zone >= N(c_tz)) s->time_zone = s_defaults.time_zone;
+	s->ntp_enable = !!s->ntp_enable;
 	s->quick_boot = !!s->quick_boot;
 	s->startup_files = !!s->startup_files;
 	s->numlock = !!s->numlock;
@@ -106,6 +121,9 @@ static bool setup_save(const bios_setup_t *s)
 
 void setup_apply(void)
 {
+	/* the clock counts UTC; local time (DATE, TIME, file dates) follows the zone */
+	setenv("TZ", v_tz[g_setup.time_zone], 1);
+	tzset();
 	kbd_set_typematic(v_delay[g_setup.typ_delay], v_rate[g_setup.typ_rate]);
 	kbd_set_numlock(g_setup.numlock);
 	if (con_get_mode() != g_setup.video_mode)
@@ -252,6 +270,18 @@ static void i_ip(char *o, size_t m)
 static void i_mask(char *o, size_t m) { p4dos_net_info_t ni = netinfo(); snprintf(o, m, "%s", ni.flags & P4DOS_NET_IP ? ni.netmask : "-"); }
 static void i_gw(char *o, size_t m) { p4dos_net_info_t ni = netinfo(); snprintf(o, m, "%s", ni.flags & P4DOS_NET_IP ? ni.gateway : "-"); }
 static void i_mac(char *o, size_t m) { p4dos_net_info_t ni = netinfo(); snprintf(o, m, "%s", ni.mac[0] ? ni.mac : "-"); }
+static void i_ntp(char *o, size_t m)
+{
+	time_t when;
+	if (!g_setup.ntp_enable)
+		snprintf(o, m, "Disabled");
+	else if (net_time_synced(&when)) {
+		struct tm tm;
+		localtime_r(&when, &tm);
+		snprintf(o, m, "Set at %02d:%02d:%02d from pool.ntp.org", tm.tm_hour, tm.tm_min, tm.tm_sec);
+	} else
+		snprintf(o, m, "Waiting for the network");
+}
 static void i_login(char *o, size_t m)
 {
 	p4dos_net_info_t ni = netinfo();
@@ -293,6 +323,9 @@ static const item_t p_main[] = {
 	  "power-off." },
 	{ .type = IT_TIME, .label = "System Time", .help = "Hours, minutes and seconds (24 hour clock).\n\nTab or Enter moves between the "
 	  "fields, + and - change the one shown." },
+	CHOICE("Time Zone", time_zone, c_tz,
+	       "The local time shown and used for file dates, daylight saving time included.\n\nThe "
+	       "clock itself counts UTC: the internet time (Network page) needs no change."),
 	CHOICE("Text Mode", video_mode, c_vmode,
 	       "Columns and rows of the console on HDMI.\n\n80x25: large characters. 160x45: the VGA 8x16 "
 	       "font at its size. 160x60: an 8x12 font. 160x80: an 8x8 font, the smallest.\n\nMODE in P4-DOS changes it until the next reset. "
@@ -346,6 +379,9 @@ static const item_t p_net[] = {
 	CHOICE("SSH File Server", ssh_enable, c_enable,
 	       "SFTP and SCP on port 22, user p4dos. The drives are /C and /D.\n\nFrom the PC:\nscp FILE "
 	       "p4dos@IP:/C/P4DOS/BIN/"),
+	CHOICE("Internet Time (NTP)", ntp_enable, c_enable,
+	       "Sets the clock from pool.ntp.org when the network is up, then every hour.\n\nThe time "
+	       "zone is on the Main page."),
 	{ .type = IT_ACTION, .label = "SSH Password", .help = "Sets the password of the user p4dos (until set: "
 	  "p4dos). It is saved with the settings.", .action = ACT_PASSWORD },
 	{ .type = IT_GAP },
@@ -356,6 +392,7 @@ static const item_t p_net[] = {
 	INFO("Gateway", i_gw),
 	INFO("MAC Address", i_mac),
 	INFO("SSH Login", i_login),
+	INFO("Internet Time", i_ntp),
 };
 
 static const item_t p_exit[] = {

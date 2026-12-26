@@ -509,14 +509,37 @@ static void render_task(void *arg)
 
 /* ---------------- keys ---------------- */
 
+/* Ctrl+C three times within a second: Ctrl+Break (a serial terminal has no Break key) */
+static bool check_break(int key)
+{
+	static TickType_t t[3];
+	static int n;
+	if (key != 3) {
+		n = 0;
+		return false;
+	}
+	t[n % 3] = xTaskGetTickCount();
+	n++;
+	if (n >= 3 && t[(n - 1) % 3] - t[n % 3] <= pdMS_TO_TICKS(1000)) {
+		n = 0;
+		proc_break();   /* the program flushes the first two when it stops */
+		return true;
+	}
+	return false;
+}
+
 void con_push_key(int key)
 {
+	if (check_break(key))
+		return;
 	if (s_keys)
 		xQueueSend(s_keys, &key, pdMS_TO_TICKS(50));
 }
 
 bool con_push_key_nowait(int key)
 {
+	if (check_break(key))
+		return true;
 	return s_keys && xQueueSend(s_keys, &key, 0) == pdTRUE;
 }
 

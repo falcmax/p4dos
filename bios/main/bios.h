@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <time.h>
 #include "p4dos.h"
 
 #define BIOS_VERSION   "0.3"
@@ -64,6 +65,8 @@ typedef struct {
 	uint8_t net_enable;     /* 1: Ethernet + DHCP */
 	uint8_t ssh_enable;     /* 1: SSH file server (SFTP/SCP) on port 22 */
 	uint8_t video_mode;     /* console text mode, con_set_mode() */
+	uint8_t ntp_enable;     /* 1: clock from pool.ntp.org once the network is up */
+	uint8_t time_zone;      /* index into the time zone choices (setup.c) */
 } bios_setup_t;
 extern bios_setup_t g_setup;
 void setup_load(void);                      /* NVS -> g_setup, defaults if missing */
@@ -114,6 +117,7 @@ void loader_init(void);
 proc_t *proc_current(void);                 /* NULL for BIOS tasks */
 int proc_exec(const char *path, int argc, char **argv);
 void proc_exit(int code) __attribute__((noreturn));
+void proc_break(void);                      /* Ctrl+Break: stop the program in the foreground */
 void *proc_alloc(uint32_t size);
 void proc_free(void *p);
 void *proc_realloc(void *p, uint32_t size);
@@ -124,6 +128,7 @@ int env_list(int index, char *buf, uint32_t max);
 /* ---- net.c: Ethernet, DHCP and the SSH file server ---- */
 void net_init(void);                        /* if enabled in Setup; returns at once */
 int net_info(p4dos_net_info_t *info);
+bool net_time_synced(time_t *when);         /* clock set by NTP, and when */
 
 /* ---- monitor.c: serial/keyboard BIOS monitor ---- */
 void monitor_run(void);

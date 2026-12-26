@@ -25,9 +25,17 @@ static void attr(uint8_t a) { con_setattr(a); }
 
 static void banner(void)
 {
-	attr(P4DOS_ATTR(P4DOS_WHITE, P4DOS_BLUE));
-	con_puts("  P4-DOS BIOS " BIOS_VERSION "                                                                 \n");
+	/* a blue bar exactly one screen row wide, whatever the text mode (the padded string was
+	 * 82 characters: the bar ran into the next row) */
+	const uint8_t bar = P4DOS_ATTR(P4DOS_WHITE, P4DOS_BLUE);
+	int cols, x, y;
+	con_size(&cols, NULL);
+	con_getxy(&x, &y);
+	attr(bar);
+	con_puts("  P4-DOS BIOS " BIOS_VERSION);
+	con_attr_rect(0, y, cols, 1, bar);
 	attr(P4DOS_ATTR(P4DOS_LIGHTGRAY, P4DOS_BLACK));
+	con_puts("\n");
 	esp_chip_info_t ci;
 	esp_chip_info(&ci);
 	con_printf("  %s, ESP32-P4 rev v%d.%d, %d cores at %d MHz\n\n", BIOS_BOARD, ci.revision / 100,
@@ -89,6 +97,8 @@ void app_main(void)
 	setup_load();
 
 	con_init();
+	if (g_setup.video_mode)
+		con_set_mode(g_setup.video_mode);   /* before the POST text: a mode change clears */
 	con_clear();
 	banner();
 	if (g_setup.quick_boot)
@@ -102,7 +112,12 @@ void app_main(void)
 	kbd_init();
 	setup_apply();
 	net_init();
-	con_printf("  Video:        HDMI 1280x720, text 80x25 %s\n", con_hdmi_ok() ? "" : "(not available)");
+	int cols, rows;
+	con_size(&cols, &rows);
+	if (con_hdmi_ok())
+		con_printf("  Video:        HDMI 1280x720, text %dx%d\n", cols, rows);
+	else
+		con_puts("  Video:        HDMI not available\n");
 	con_puts("  Keyboard:     USB (layout ");
 	con_puts(kbd_layout_name());
 	con_puts("), serial console on USB-C\n");

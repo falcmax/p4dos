@@ -177,6 +177,7 @@ typedef struct {
 #define P4DOS_NET_LINK      0x02     /* cable connected */
 #define P4DOS_NET_IP        0x04     /* address from DHCP */
 #define P4DOS_NET_SSH       0x08     /* SSH/SFTP/SCP server running */
+#define P4DOS_NET_TIME      0x10     /* clock set from an internet time server (NTP) */
 typedef struct {
 	uint32_t size;           /* sizeof(p4dos_net_info_t) */
 	uint32_t flags;          /* P4DOS_NET_* */

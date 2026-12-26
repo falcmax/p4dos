@@ -513,24 +513,64 @@ static int cmd_ren(int argc, char **argv)
 
 static int cmd_type(int argc, char **argv)
 {
-	if (argc < 2) {
+	const char *name = NULL;
+	int pause = 0;
+	for (int i = 1; i < argc; i++) {
+		if (!strcasecmp(argv[i], "/P"))
+			pause = 1;
+		else if (!name)
+			name = argv[i];
+	}
+	if (!name) {
 		printf("Required parameter missing\n");
 		return 1;
 	}
-	int fd = API->f_open(argv[1], P4DOS_O_RDONLY);
+	int fd = API->f_open(name, P4DOS_O_RDONLY);
 	if (fd < 0) {
 		err(fd);
 		return 1;
 	}
+	int cols;
+	API->con_size(&cols, NULL);
 	char buf[512];
 	int32_t n;
-	while ((n = API->f_read(fd, buf, sizeof(buf))) > 0) {
+	int lines = 0, col = 0, stop = 0;
+	while (!stop && (n = API->f_read(fd, buf, sizeof(buf))) > 0) {
 		for (int i = 0; i < n; i++)
 			if (buf[i] == 0x1A) {   /* DOS end of file */
 				n = i;
+				stop = 1;
 				break;
 			}
-		API->con_write(buf, n);
+		if (!pause) {
+			API->con_write(buf, n);
+		} else {
+			/* write line by line, a pause each screenful (long lines count as the rows they take) */
+			int start = 0;
+			for (int i = 0; i < n; i++) {
+				const char c = buf[i];
+				int eol = 0;
+				if (c == '\n')
+					eol = 1;
+				else if (c == '\t')
+					col = (col | 7) + 1;
+				else if (c != '\r')
+					col++;
+				if (col >= cols)
+					eol = 1;
+				if (eol) {
+					API->con_write(buf + start, i + 1 - start);
+					start = i + 1;
+					col = 0;
+					if (page_pause(&lines)) {
+						stop = 1;
+						break;
+					}
+				}
+			}
+			if (!stop && start < n)
+				API->con_write(buf + start, n - start);
+		}
 		if (interrupted())
 			break;
 	}
@@ -684,10 +724,10 @@ static int cmd_help(void)
 	       "  ECHO [ON|OFF|text]    show text, or turn command echo on/off\n"
 	       "  EXIT                  leave the command interpreter\n"
 	       "  IPCONFIG              network address and SSH server\n"
-	       "  MODE [160x60]         text mode: 80x25, 160x45, 160x60, 160x80\n"
 	       "  KEYB [UK|IT|US]       keyboard layout\n"
 	       "  MD / MKDIR dir        make a directory\n"
 	       "  MEM                   show memory\n"
+	       "  MODE [160x60]         text mode: 80x25, 160x45, 160x60, 160x80\n"
 	       "  PATH [dirs]           show or set the program search path\n"
 	       "  PAUSE                 wait for a key\n"
 	       "  PROMPT [text]         set the prompt ($P path, $G >, $N drive, $D date, $T time)\n"
@@ -697,7 +737,7 @@ static int cmd_help(void)
 	       "  RD / RMDIR dir        remove an empty directory\n"
 	       "  SET [name[=value]]    show or set environment variables\n"
 	       "  TIME [hh:mm[:ss]]     show or set the time\n"
-	       "  TYPE file             show a text file\n"
+	       "  TYPE file [/P]        show a text file (/P: a screen at a time)\n"
 	       "  VER                   show the version\n"
 	       "  VOL [d:]              show the volume label and space\n"
 	       "  X:                    change the current drive (C: SD card, D: USB drive)\n"
@@ -1045,6 +1085,8 @@ static int execute(char *line)
 		printf("   IP address . . . . . . : %s\n", ni.ip);
 		printf("   Subnet mask  . . . . . : %s\n", ni.netmask);
 		printf("   Default gateway  . . . : %s\n", ni.gateway);
+		printf("   Internet time  . . . . : %s\n", (ni.flags & P4DOS_NET_TIME) ? "clock set from pool.ntp.org" :
+		       "not set (BIOS SETUP, Network page)");
 		if (ni.flags & P4DOS_NET_SSH)
 			printf("\n   SSH/SFTP/SCP server  . : p4dos@%s, port 22 (drives /C and /D)\n", ni.ip);
 		return 0;

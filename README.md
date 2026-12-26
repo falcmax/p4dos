@@ -24,10 +24,10 @@ Al reset il BIOS cerca `\P4DOS\KERNEL.ELF` su C:, poi su D:. ESC durante il POST
 Durante il POST: **CANC** (o F2) apre il SETUP del BIOS, **ESC** il monitor del BIOS,
 **F5** salta CONFIG.SYS e AUTOEXEC.BAT, **F8** chiede conferma riga per riga.
 
-Il SETUP (anche con `SETUP` dal monitor) ha cinque pagine: **Main** (data, ora, modo testo,
+Il SETUP (anche con `SETUP` dal monitor) ha cinque pagine: **Main** (data, ora, fuso orario, modo testo,
 informazioni sul sistema), **Boot** (ordine dei dischi, attesa tasti, attesa chiavetta USB,
 Quick Boot, file di avvio), **Keyboard** (layout, Num Lock, ritardo e velocità di
-ripetizione), **Network** (Ethernet, server SSH, password SSH, stato del collegamento), **Exit**. Tasti: frecce, Tab, Invio, +/-, F1, F9 valori predefiniti, F10 salva
+ripetizione), **Network** (Ethernet, ora da internet, server SSH, password SSH, stato del collegamento), **Exit**. Tasti: frecce, Tab, Invio, +/-, F1, F9 valori predefiniti, F10 salva
 ed esci, Esc esci senza salvare. Le impostazioni stanno nella NVS (`bios`/`setup`).
 
 Direttive di CONFIG.SYS: `REM`/`;`, `SET nome=valore`, `PATH=`, `PROMPT=`, `KEYB=UK|IT|US`,
@@ -64,6 +64,10 @@ sftp p4dos@192.168.1.103
 Circa 1 MB/s verso la SD, 1,4 MB/s in scrittura e 1,6 MB/s in lettura sulla chiavetta. La
 chiave dell'host e la password stanno nella NVS. wolfSSH e wolfCrypt sono GPLv3.
 
+Con la rete attiva l'orologio si regola da `pool.ntp.org` (NTP) all'avvio e poi ogni ora;
+l'orologio conta in UTC e il fuso orario del SETUP (ora legale compresa) dà l'ora locale di
+`DATE`, `TIME` e delle date dei file.
+
 Un programma legge lo stato della rete con `p4dos_api->net_info` (API versione 2).
 
 ## Formato dei programmi
@@ -74,6 +78,25 @@ PSRAM, lo riloca, sincronizza le cache e lo esegue in un task proprio; memoria e
 aperti vengono liberati all'uscita. Ingresso: `_start(api, argc, argv)` del crt0 → `main()`.
 La newlib (nano) è collegata staticamente e le sue chiamate di sistema passano per l'API
 (`sdk/include/p4dos.h`, tabella solo in aggiunta).
+
+## Protezione dei programmi
+
+Un programma che va in errore termina e si torna al prompt, senza riavviare la scheda:
+
+```
+crash.ELF crashed: Store access fault at crash.ELF+0x2b6, address 0x00000000
+```
+
+- eccezioni nel codice del programma (accesso a indirizzo non valido, istruzione illegale,
+  salto fuori dal codice: viene indicato il punto di chiamata) → codice di uscita 255;
+- stack overflow: lo intercetta la guardia hardware dello stack (`Stack overflow at ...`);
+- **Ctrl+Break** sulla tastiera USB, oppure **Ctrl+C tre volte entro un secondo** (da terminale
+  seriale), ferma il programma in primo piano (`^Break - X stopped`, codice 254). Se in quel
+  momento il programma è fermo dentro una chiamata al BIOS (attesa di un tasto, I/O) il comando
+  viene rifiutato: premere un tasto o riprovare;
+- memoria e file del programma vengono liberati come in un'uscita normale.
+
+`programs/crash/crash.c` (CRASH.ELF) prova i casi: `CRASH NULL | READ | ILL | JUMP | STACK | LOOP`.
 
 ## Compilare
 
@@ -101,8 +124,10 @@ In alternativa si copiano i file sulla SD o sulla chiavetta dal PC.
 
 ## Limiti
 
-- un crash di un programma riavvia la scheda (protezione U-mode/PMP: fase successiva);
+- i programmi girano in modalità macchina come il BIOS: una scrittura errata in RAM valida del
+  BIOS non viene intercettata e può bloccare o riavviare la scheda; un errore dentro una
+  chiamata al BIOS fatta dal programma riavvia la scheda; la shell (KERNEL.ELF) non si può fermare;
 - newlib-nano: `printf` senza `%lld`/`%llu`; `opendir` della libc non disponibile (usare `p4dos_api->d_open`);
-- niente redirezione `>`/`|` nella shell; orologio non mantenuto allo spegnimento (`DATE`/`TIME`);
+- niente redirezione `>`/`|` nella shell; senza rete l'orologio non è mantenuto allo spegnimento (`DATE`/`TIME`);
 - solo FAT12/16/32 (niente exFAT);
 - `ls /` in SFTP mostra C:, non l'elenco dei dischi.

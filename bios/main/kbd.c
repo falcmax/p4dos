@@ -193,6 +193,10 @@ static void key_event(const hid_ev_t *ev)
 		s_mods = down ? (s_mods | bit) : (s_mods & ~bit);
 		return;
 	}
+	if (down && u == 0x48 && (s_mods & (M_LCTRL | M_RCTRL))) {
+		proc_break();   /* Ctrl+Break (Ctrl+Pause) */
+		return;
+	}
 	if (!down) {
 		s_ups++;
 		if (s_repeat_key == u)

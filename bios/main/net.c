@@ -12,6 +12,8 @@
 #include "esp_eth.h"
 #include "esp_eth_mac_esp.h"
 #include "esp_eth_phy.h"
+#include "esp_netif_sntp.h"
+#include <sys/time.h>
 #include "ssh_server.h"
 #include "bios.h"
 
@@ -23,6 +25,28 @@ static volatile bool s_link, s_have_ip, s_ssh;
 static volatile uint32_t s_speed;
 static char s_ip[16], s_mask[16], s_gw[16];
 static uint8_t s_mac[6];
+static bool s_sntp;
+static volatile bool s_time_ok;
+static volatile time_t s_time_when;
+
+static void on_time(struct timeval *tv)
+{
+	s_time_when = tv->tv_sec;
+	if (!s_time_ok) {
+		s_time_ok = true;
+		struct tm tm;
+		localtime_r(&tv->tv_sec, &tm);
+		ESP_LOGI(TAG, "clock set from NTP: %04d-%02d-%02d %02d:%02d:%02d", tm.tm_year + 1900, tm.tm_mon + 1,
+		         tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+	}
+}
+
+bool net_time_synced(time_t *when)
+{
+	if (when)
+		*when = s_time_when;
+	return s_time_ok;
+}
 
 static void on_eth(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -45,6 +69,13 @@ static void on_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
 	snprintf(s_mask, sizeof(s_mask), IPSTR, IP2STR(&e->ip_info.netmask));
 	snprintf(s_gw, sizeof(s_gw), IPSTR, IP2STR(&e->ip_info.gw));
 	s_have_ip = true;
+	if (g_setup.ntp_enable && !s_sntp) {
+		s_sntp = true;
+		esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+		cfg.wait_for_sync = false;
+		cfg.sync_cb = on_time;
+		esp_netif_sntp_init(&cfg);
+	}
 	if (g_setup.ssh_enable && !s_ssh) {
 		s_ssh = true;
 		ssh_server_start();
@@ -93,7 +124,8 @@ int net_info(p4dos_net_info_t *ni)
 		return -P4DOS_EINVAL;
 	memset((uint8_t *)ni + sizeof(ni->size), 0, sizeof(*ni) - sizeof(ni->size));
 	ni->flags = (g_setup.net_enable && s_eth ? P4DOS_NET_ENABLED : 0) | (s_link ? P4DOS_NET_LINK : 0) |
-	            (s_have_ip ? P4DOS_NET_IP : 0) | (s_ssh ? P4DOS_NET_SSH : 0);
+	            (s_have_ip ? P4DOS_NET_IP : 0) | (s_ssh ? P4DOS_NET_SSH : 0) |
+	            (s_time_ok ? P4DOS_NET_TIME : 0);
 	ni->speed_mbps = s_link ? s_speed : 0;
 	if (s_have_ip) {
 		memcpy(ni->ip, s_ip, sizeof(ni->ip));

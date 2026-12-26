@@ -9,6 +9,15 @@
  * stack the note asks for. The caller blocks until the program exits (DOS model: one
  * program in the foreground, nested execs allowed). Memory, files and directories the
  * program leaves behind are freed when it exits.
+ *
+ * Protection: an exception (bad pointer, illegal instruction, stack overflow watchpoint) in
+ * the program's own code ends the program with a message instead of a panic: the exception
+ * handler is wrapped (-Wl,--wrap=xt_unhandled_exception) and, when the faulting PC is in
+ * the image of the program running on that core, the saved PC is turned to proc_fault_tramp,
+ * which moves to the top of the program's stack and exits. Ctrl+Break (or Ctrl+C three times
+ * in a second) stops a program the same way: its task is suspended and, when its saved PC is
+ * in its own code (never inside a BIOS call, which may hold a lock), redirected.
+ * Not covered: stray writes to valid BIOS memory (no user mode/PMP isolation yet).
  */
 #include <stdio.h>
 #include <string.h>
@@ -20,6 +29,10 @@
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "esp_cache.h"
+#include "riscv/rvruntime-frames.h"
+#include "soc/soc.h"
+#include "esp_attr.h"
+#include "hal/assist_debug_hal.h"
 #include "bios.h"
 
 static const char *TAG = "loader";
@@ -28,6 +41,7 @@ static const char *TAG = "loader";
 #define DEFAULT_STACK   (32 * 1024)
 #define MAX_STACK       (4 * 1024 * 1024)
 #define LOAD_ALIGN      4096
+#define STACK_PAD       1024   /* below the stack: an overflow writes a little before the guard stops it */
 #define MAX_ARGS        64
 #define MAX_ENV         64
 
@@ -111,16 +125,22 @@ struct proc {
 	TaskHandle_t task;
 	SemaphoreHandle_t done;
 	int exit_code;
+	uint32_t stack_size;
+	volatile uint8_t faulted;   /* 1 exception, 2 stopped by Ctrl+Break */
+	uint32_t fault_cause, fault_pc, fault_tval, fault_ra;
 	alloc_hdr_t allocs;   /* list head */
 	char name[16];
 };
 
 static SemaphoreHandle_t s_mem_lock;
+static TaskHandle_t s_break_task;
+static void break_task(void *arg);
 static char *s_env[MAX_ENV];
 
 void loader_init(void)
 {
 	s_mem_lock = xSemaphoreCreateMutex();
+	xTaskCreatePinnedToCore(break_task, "break", 3072, NULL, 10, &s_break_task, 0);
 	env_set("COMSPEC", "C:\\P4DOS\\KERNEL.ELF");
 	env_set("PATH", "C:\\P4DOS\\BIN;D:\\P4DOS\\BIN");
 	env_set("PROMPT", "$P$G");
@@ -404,6 +424,154 @@ bad:
 
 /* ---------------- running ---------------- */
 
+/* ---------------- protection ---------------- */
+
+static const char *cause_name(uint32_t c)
+{
+	switch (c) {
+	case 0: return "Instruction address misaligned";
+	case 1: return "Instruction access fault";
+	case 2: return "Illegal instruction";
+	case 3: return "Stack overflow";
+	case 4: return "Load address misaligned";
+	case 5: return "Load access fault";
+	case 6: return "Store address misaligned";
+	case 7: return "Store access fault";
+	default: return "Exception";
+	}
+}
+
+static inline bool in_image(const proc_t *p, uint32_t pc)
+{
+	return pc >= (uint32_t)p->image && pc < (uint32_t)p->image + p->image_size;
+}
+
+static void __attribute__((noreturn, used)) proc_fault_main(proc_t *p)
+{
+	con_setattr(P4DOS_ATTR(P4DOS_LIGHTGRAY, P4DOS_BLACK));
+	if (p->faulted == 2) {
+		con_flush_keys();   /* the Ctrl+C presses that asked for it */
+		con_printf("\n^Break - %s stopped\n", p->name);
+	} else {
+		if (in_image(p, p->fault_pc))
+			con_printf("\n%s crashed: %s at %s+0x%lx", p->name, cause_name(p->fault_cause), p->name,
+			           (unsigned long)(p->fault_pc - (uint32_t)p->image));
+		else   /* jumped out of its code: where from */
+			con_printf("\n%s crashed: %s, called from %s+0x%lx", p->name, cause_name(p->fault_cause),
+			           p->name, (unsigned long)(p->fault_ra - (uint32_t)p->image));
+		if (p->fault_cause == 1 || (p->fault_cause >= 4 && p->fault_cause <= 7))
+			con_printf(", address 0x%08lx", (unsigned long)p->fault_tval);
+		con_puts("\n");
+	}
+	proc_exit(p->faulted == 2 ? 254 : 255);
+}
+
+/* reached with a0 = proc, a1 = top of its stack: the faulting stack may be unusable */
+static void __attribute__((naked, noreturn)) proc_fault_tramp(void)
+{
+	__asm__ volatile("mv sp, a1\n"
+	                 "j proc_fault_main\n");
+}
+
+static inline uint32_t stack_top(const proc_t *p)
+{
+	/* below FreeRTOS's top of stack: the hardware stack guard faults at or above it */
+	return (((uint32_t)p->stack + STACK_PAD + p->stack_size) & ~15u) - 256;
+}
+
+static void IRAM_ATTR redirect(proc_t *p, RvExcFrame *f, uint8_t why)
+{
+	p->faulted = why;
+	p->fault_cause = f->mcause & 0x1F;
+	p->fault_pc = f->mepc;
+	p->fault_tval = f->mtval;
+	p->fault_ra = f->ra;
+	f->mepc = (uint32_t)proc_fault_tramp;
+	f->a0 = (uint32_t)p;
+	f->a1 = stack_top(p);
+}
+
+void __real_xt_unhandled_exception(void *frame);
+
+void IRAM_ATTR __wrap_xt_unhandled_exception(void *frame)
+{
+	RvExcFrame *f = frame;
+	proc_t *p = (proc_t *)pvTaskGetThreadLocalStoragePointer(NULL, TLS_INDEX);
+	/* a jump to a bad address faults with the PC there: then the return address tells */
+	const uint32_t cause = f->mcause & 0x1F;
+	if (p && !p->faulted && p->task == xTaskGetCurrentTaskHandle() &&
+	    (in_image(p, f->mepc) || (cause <= 2 && in_image(p, f->ra)))) {
+		redirect(p, f, 1);
+		return;   /* the vector restores the frame: execution goes on in proc_fault_tramp */
+	}
+	__real_xt_unhandled_exception(frame);
+}
+
+/* The hardware stack guard (SP below the task's stack) comes as an interrupt, through
+ * panicHandler: a program's stack overflow ends the program too. The latched interrupt is
+ * cleared and the monitor stopped until the next task switch (SP is still out of bounds until
+ * proc_fault_tramp moves it). */
+void __real_panicHandler(void *frame);
+
+void IRAM_ATTR __wrap_panicHandler(void *frame)
+{
+	RvExcFrame *f = frame;
+	const uint32_t core = xPortGetCoreID();
+	proc_t *p = (proc_t *)pvTaskGetThreadLocalStoragePointer(NULL, TLS_INDEX);
+	/* the assist-debug interrupt reaches both cores: the one whose guard did not fire leaves
+	 * it to the other (which handles a program's overflow, or panics for a BIOS task) */
+	if (f->mcause == ETS_ASSIST_DEBUG_INUM && !assist_debug_hal_is_sp_ovf_fired(core) &&
+	    assist_debug_hal_is_sp_ovf_fired(core ^ 1))
+		return;
+	/* p comes from the TLS of the task this core runs (the task handle query does not answer
+	 * the same inside this interrupt) */
+	if (f->mcause == ETS_ASSIST_DEBUG_INUM && assist_debug_hal_is_sp_ovf_fired(core) && p && !p->faulted &&
+	    (in_image(p, f->mepc) || in_image(p, f->ra))) {
+		assist_debug_hal_sp_mon_disable(core);
+		assist_debug_hal_sp_int_clear(core);
+		redirect(p, f, 1);
+		p->fault_cause = 3;   /* reported as a stack overflow */
+		return;
+	}
+	__real_panicHandler(frame);
+}
+
+/* the program in the foreground: the innermost one */
+static proc_t *volatile s_fg;
+
+static void break_task(void *arg)
+{
+	(void)arg;
+	for (;;) {
+		ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+		proc_t *p = s_fg;
+		if (!p || !p->task || !p->parent)
+			continue;   /* the command interpreter itself (started by the BIOS) is not stopped */
+		/* up to 2 s: catch it in its own code, not inside a BIOS call */
+		bool done = false;
+		for (int i = 0; i < 200 && !done && s_fg == p && !p->faulted; i++) {
+			vTaskSuspend(p->task);
+			vTaskDelay(1);   /* off its core for sure */
+			RvExcFrame *f = *(RvExcFrame **)p->task;   /* pxTopOfStack: the saved context */
+			if (in_image(p, f->mepc)) {
+				redirect(p, f, 2);
+				done = true;
+			}
+			vTaskResume(p->task);
+			if (!done)
+				vTaskDelay(pdMS_TO_TICKS(10));
+		}
+		if (!done && s_fg == p && !p->faulted)
+			con_puts("\n^Break - the program is waiting inside the BIOS; press a key or try again\n");
+	}
+}
+
+void proc_break(void)
+{
+	if (s_break_task && s_fg)
+		xTaskNotifyGive(s_break_task);
+}
+
 static void proc_task(void *arg)
 {
 	proc_t *p = arg;
@@ -520,11 +688,12 @@ int proc_exec(const char *path, int argc, char **argv)
 	if (stack > MAX_STACK)
 		stack = MAX_STACK;
 	stack = (stack + 15) & ~15u;
+	p->stack_size = stack;
 	/* stacks up to 32 KB in internal RAM when there is room, bigger ones in PSRAM */
 	if (stack <= 32 * 1024 && heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) > stack + 32 * 1024)
-		p->stack = heap_caps_aligned_alloc(16, stack, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+		p->stack = heap_caps_aligned_alloc(16, STACK_PAD + stack, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 	if (!p->stack)
-		p->stack = heap_caps_aligned_alloc(16, stack, MALLOC_CAP_SPIRAM);
+		p->stack = heap_caps_aligned_alloc(16, STACK_PAD + stack, MALLOC_CAP_SPIRAM);
 	p->tcb = heap_caps_calloc(1, sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 	p->done = xSemaphoreCreateBinary();
 	if (!p->argblock || !p->stack || !p->tcb || !p->done) {
@@ -547,12 +716,17 @@ int proc_exec(const char *path, int argc, char **argv)
 
 	/* programs run on core 1, at the caller's priority */
 	const UBaseType_t prio = uxTaskPriorityGet(NULL);
-	p->task = xTaskCreateStaticPinnedToCore(proc_task, p->name, stack, p, prio, (StackType_t *)p->stack, p->tcb, 1);
-	if (!p->task) {
+	/* the handle of a static task is its TCB: known before the task starts, which on core 1 can be
+	 * before xTaskCreateStatic returns here (the fault handlers check it) */
+	p->task = (TaskHandle_t)p->tcb;
+	if (!xTaskCreateStaticPinnedToCore(proc_task, p->name, stack, p, prio, (StackType_t *)(p->stack + STACK_PAD), p->tcb, 1)) {
 		r = -P4DOS_ENOMEM;
 		goto out;
 	}
+	proc_t *const outer = s_fg;
+	s_fg = p;
 	xSemaphoreTake(p->done, portMAX_DELAY);
+	s_fg = outer;
 	vTaskDelete(p->task);
 	r = p->exit_code;
 	if (r < 0)

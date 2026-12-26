@@ -5,4 +5,6 @@ idf_component_register(
     INCLUDE_DIRS "." "../../sdk/include"
     PRIV_REQUIRES fatfs esp_timer esp_lcd esp_driver_ppa esp_driver_usb_serial_jtag
                   esp_driver_gpio esp_driver_sdmmc sdmmc nvs_flash esp_psram esp_mm
-                  hid_ev tinyusb_host usb_msc esp_hw_support esp_system esp_rom spi_flash esp_eth esp_netif esp_event wolfssh_server)
+                  hid_ev tinyusb_host usb_msc esp_hw_support esp_system esp_rom spi_flash esp_eth esp_netif esp_event wolfssh_server riscv)
+# program protection: exceptions go through loader.c first (see there)
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=xt_unhandled_exception" "-Wl,--wrap=panicHandler")
