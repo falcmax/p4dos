@@ -70,13 +70,14 @@ Un comando interno attaccato al suo argomento è riconosciuto: `CD..`, `CD\`, `D
 | `ATTRIB [+R\|-R] [+H\|-H] [+S\|-S] [+A\|-A] [files] [/S] [/D]` | mostra o cambia gli attributi: R sola lettura, H nascosto, S di sistema, A archivio. Senza `+`/`-` elenca i file con i loro attributi. `/S` scende nelle sottocartelle (`ATTRIB dir /S` = tutto quello che c'è sotto `dir`), `/D` include le cartelle |
 | `CALL file [argomenti]` | esegue un file batch e torna (vedi *File batch*) |
 | `CD` / `CHDIR [path]` | mostra o cambia la cartella corrente |
+| `CHOICE [/C[:]tasti] [/N] [/S] [/T[:]c,nn] [testo]` | chiede un tasto fra quelli di `/C` (default `YN`); `ERRORLEVEL` = la sua posizione (1 = il primo). `/N` non mostra `[Y,N]?`, `/S` distingue maiuscole e minuscole, `/T:c,nn` sceglie `c` dopo `nn` secondi (anche nella forma di Windows `/T nn /D c`), `/M testo` |
 | `CLS` | pulisce lo schermo |
-| `COPY src [dest]` | copia file (caratteri jolly ammessi); la copia mantiene la data dell'originale |
+| `COPY [/Y\|/-Y] src[+src...] [dest]` | copia file (caratteri jolly ammessi) mantenendo la data dell'originale. Chiede prima di sovrascrivere un file (non nei batch, come MS-DOS 6.2; `/Y` mai, `/-Y` sempre, `COPYCMD=/Y` cambia il default). `A+B C` unisce A e B in C, `A+B` aggiunge B in fondo ad A, `*.TXT TUTTI.TXT` unisce tutti i file in uno. `COPY CON file` scrive un file dalla tastiera: si chiude con Ctrl+Z o F6 (Invio), Ctrl+C rinuncia. `/A`, `/B` e `/V` sono accettati e ignorati |
 | `DATE [gg-mm-aaaa]` | mostra o imposta la data |
 | `DEL` / `ERASE files` | cancella file (caratteri jolly ammessi); i file in sola lettura danno "Access denied" |
 | `DELTREE [/Y] path [path...]` | cancella cartelle con tutto il contenuto (anche file nascosti e in sola lettura) e file; chiede conferma per ognuno, `/Y` no. Caratteri jolly ammessi; la radice di un disco non si cancella |
-| `DIR [path] [/W] [/P] [/A]` | elenco: `/W` largo, `/P` una schermata alla volta, `/A` anche i file nascosti e di sistema |
-| `ECHO [ON\|OFF\|testo]`, `ECHO.` | mostra un testo o accende/spegne l'eco dei comandi; `ECHO.` scrive una riga vuota |
+| `DIR [path] [opzioni]` | elenco dei file (vedi sotto) |
+| `ECHO [ON\|OFF\|testo]`, `ECHO.` | mostra un testo o accende/spegne l'eco dei comandi; `ECHO.` scrive una riga vuota. Come in MS-DOS toglie solo lo spazio dopo `ECHO`: gli altri spazi iniziali restano |
 | `EXIT` | esce dall'interprete (il BIOS chiede di riavviare) |
 | `FOR %V IN (insieme) DO comando` | ripete il comando per ogni voce (vedi *File batch*) |
 | `GOTO etichetta` | salta a `:etichetta` in un file batch |
@@ -87,6 +88,7 @@ Un comando interno attaccato al suo argomento è riconosciuto: `CD..`, `CD\`, `D
 | `KEYB [UK\|IT\|US]` | layout della tastiera |
 | `MD` / `MKDIR dir` | crea una cartella |
 | `MEM` | memoria libera |
+| `MOVE [/Y\|/-Y] files[,files...] dest` | sposta file (anche su un altro disco: copia e poi cancella) o rinomina una cartella (`MOVE VECCHIA NUOVA`). Mostra `origine => destinazione [ok]`; chiede prima di sovrascrivere come `COPY`. Più file vanno in una cartella; se `dest` finisce con `\` la cartella viene creata |
 | `MODE [80x25\|160x45\|160x60\|160x80]` | modo testo; anche `MODE CON COLS=c LINES=l`; senza argomenti mostra il modo attuale |
 | `MORE [file]` | mostra un file o l'uscita di un altro comando una schermata alla volta (un tasto continua, Q o Esc esce) |
 | `PATH [dir;dir]` | mostra o imposta il percorso di ricerca; `PATH ;` lo cancella |
@@ -109,6 +111,24 @@ Un comando interno attaccato al suo argomento è riconosciuto: `CD..`, `CD\`, `D
 | `XCOPY src [dest] [/S] [/E] [/Y] [/-Y] [/Q] [/H]` | copia file e alberi di cartelle (vedi sotto) |
 
 Ctrl+C o Esc interrompono gli elenchi lunghi (`DIR`, `TYPE`, `FIND`, `MORE`, `TREE`) e `XCOPY`.
+
+### DIR
+
+| Opzione | Effetto |
+|---|---|
+| `/W` | largo: tanti nomi per riga quanti ne stanno (5 a 80 colonne, 10 a 160) |
+| `/P` | una schermata alla volta |
+| `/B` | solo i nomi, senza intestazione e totali (con `/S` il percorso completo): comodo per `FOR` e le pipe |
+| `/S` | anche le sottocartelle, ognuna con i suoi totali, poi *Total Files Listed* |
+| `/A` | tutti i file, anche nascosti e di sistema |
+| `/A:attr` | solo i file con quegli attributi: `D` cartelle, `H` nascosti, `S` di sistema, `R` sola lettura, `A` archivio; `-` davanti esclude (`/A:-D` solo i file, `/A:HR`) |
+| `/O` | in ordine, cartelle prima e poi per nome |
+| `/O:ordine` | `N` nome, `E` estensione, `S` dimensione, `D` data, `G` cartelle prima; `-` davanti inverte (`/O:-D` i più recenti prima, `/O:GN`) |
+
+Senza `/A` i file nascosti e di sistema non sono mostrati. Le opzioni si possono attaccare
+(`/W/P`, `/OS`, `/AH`) e si annullano con `-` (`/-P`, `/-O`). La variabile `DIRCMD` contiene
+opzioni usate ogni volta (`SET DIRCMD=/O:GN /P`); quelle scritte dopo `DIR` le sostituiscono.
+Un'opzione sconosciuta dà *Invalid switch*.
 
 ### XCOPY
 
@@ -141,6 +161,41 @@ Programmi esterni nel repository (`programs/`, da copiare in `\P4DOS\BIN`):
 | `GFXDEMO [1-6] [file]` | demo di grafica e suono (primitive, sprite, plasma, PPA, modo diretto, suono) |
 | `VIEW file\|*.JPG ...` | visualizzatore di immagini JPEG/PNG/BMP (Spazio/frecce, Home, I informazioni, Esc) |
 | `CRASH NULL\|READ\|ILL\|JUMP\|STACK\|LOOP` | prova la protezione dei programmi |
+| `EDIT [file]` | editor di testo a tutto schermo (vedi sotto) |
+
+### EDIT
+
+`EDIT file` apre un file, o ne inizia uno nuovo se non esiste; senza nome il file si chiama al
+primo salvataggio. In alto il nome (con `*` se ci sono modifiche), in basso i tasti principali,
+INS/OVR, riga e colonna; i messaggi e le domande compaiono nella riga in basso.
+
+| Tasti | Effetto |
+|---|---|
+| frecce, PgUp, PgDn | muovono il cursore; su e giù restano nella stessa colonna |
+| Home | all'inizio del testo della riga, la seconda volta all'inizio della riga |
+| End | in fondo alla riga |
+| Ctrl+T / Ctrl+B | inizio / fine del file |
+| Ins | inserimento o sovrascrittura |
+| Invio | va a capo mantenendo il rientro della riga |
+| Backspace / Canc | cancellano; all'inizio o alla fine della riga uniscono le righe |
+| Tab | inserisce un tabulatore (mostrato ogni 8 colonne) |
+| F2 o Ctrl+S | salva |
+| F4 | salva con un altro nome (chiede se sostituire un file esistente) |
+| Esc, F10 o Ctrl+Q | esce; con modifiche non salvate chiede *Save the changes (Y/N)?* (Esc torna al testo) |
+| Ctrl+F | cerca (senza distinguere maiuscole e minuscole); arrivato in fondo riparte dall'inizio |
+| F3 o Ctrl+L | cerca ancora |
+| Ctrl+R | sostituisce: per ogni testo trovato chiede Yes, No, All o Esc |
+| Ctrl+G | va alla riga |
+| Ctrl+Y | cancella la riga |
+| Ctrl+K | taglia la riga; più Ctrl+K di seguito tagliano un blocco di righe |
+| Ctrl+D | copia la riga |
+| Ctrl+U | incolla le righe tagliate o copiate (anche più volte) |
+| F1 | aiuto |
+
+Il file mantiene il suo fine riga (CR LF o LF; nella riga in basso `(LF)` indica un file Unix);
+un file nuovo usa CR LF. Un `^Z` finale da vecchi programmi DOS viene tolto. Il testo sta in
+PSRAM, quindi la dimensione del file è limitata solo dalla memoria. Non c'è selezione con Shift
+(la tastiera non passa Shift e Ctrl con le frecce ai programmi): si taglia e incolla a righe intere.
 
 ### File batch
 
@@ -218,6 +273,8 @@ IF ERRORLEVEL 1 ECHO nessun errore
 | `cmd >> file` | l'uscita in fondo a un file |
 | `cmd < file` | l'ingresso da un file |
 | `cmd > NUL` | l'uscita viene buttata |
+| `cmd 2> file`, `cmd 2>> file` | i messaggi d'errore (stderr) in un file |
+| `cmd > file 2>&1` | uscita ed errori nello stesso file |
 | `cmd1 \| cmd2` | l'uscita di cmd1 diventa l'ingresso di cmd2 (fino a 8 comandi) |
 
 Valgono per i comandi interni, per i file batch e per i programmi (che ereditano i canali dalla
@@ -238,7 +295,9 @@ SORT /R < NOMI.TXT > ORDINATI.TXT
 HELLO > NUL
 ```
 
-Non c'è `2>`: i messaggi d'errore dei programmi su stderr vanno sempre allo schermo.
+`2>` vale per quello che i programmi scrivono su stderr; i comandi interni scrivono i loro
+messaggi su stdout, come in MS-DOS, quindi `2>` non li cattura (`DIR X > NUL` nasconde anche
+*File not found*). `1>` è lo stesso di `>`.
 
 ## Variabili d'ambiente
 

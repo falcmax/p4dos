@@ -183,111 +183,6 @@ static void fmt_time(char *out, size_t max, int64_t t)
 
 /* ---------------- commands ---------------- */
 
-static int cmd_dir(int argc, char **argv)
-{
-	int wide = 0, pause = 0, all = 0;
-	const char *target = NULL;
-	for (int i = 1; i < argc; i++) {
-		if (!strcasecmp(argv[i], "/W")) wide = 1;
-		else if (!strcasecmp(argv[i], "/P")) pause = 1;
-		else if (!strcasecmp(argv[i], "/A")) all = 1;
-		else target = argv[i];
-	}
-	char full[300], dir[300], pat[128];
-	if (!target)
-		target = ".";
-	if (API->path_full(target, full, sizeof(full)) < 0) {
-		err(-P4DOS_ENODEV);
-		return 1;
-	}
-	if (!has_wild(full) && is_dir(full)) {
-		snprintf(dir, sizeof(dir), "%s", full);
-		snprintf(pat, sizeof(pat), "*");
-	} else {
-		split_path(full, dir, sizeof(dir), pat, sizeof(pat));
-	}
-
-	p4dos_drive_info_t di = { .size = sizeof(di) };
-	int r = API->drv_info(full[0], &di);
-	if (r < 0) {
-		err(r);
-		return 1;
-	}
-	if (di.label[0])
-		printf(" Volume in drive %c is %s\n", full[0], di.label);
-	else
-		printf(" Volume in drive %c has no label\n", full[0]);
-	printf(" Directory of %s\n\n", dir);
-
-	int h = API->d_open(dir);
-	if (h < 0) {
-		err(h);
-		return 1;
-	}
-	p4dos_dirent_t e = { .size = sizeof(e) };
-	unsigned files = 0, dirs = 0, col = 0;
-	unsigned long long bytes = 0;
-	int lines = 4;
-	int parent = strlen(dir) > 3;   /* a subdirectory: show . and .. like DOS */
-	if (parent && wild_match(pat, "..")) {
-		if (wide)
-			printf("%-16s%-16s", "[.]", "[..]"), col = 2;
-		else
-			printf("%-20s<DIR>          .\n%-20s<DIR>          ..\n", "", ""), lines += 2;
-		dirs += 2;
-	}
-	while (API->d_read(h, &e) > 0) {
-		if (!all && (e.attr & (P4DOS_ATTR_HIDDEN | P4DOS_ATTR_SYSTEM)))
-			continue;
-		if (!wild_match(pat, e.name))
-			continue;
-		const int isdir = e.attr & P4DOS_ATTR_DIR;
-		if (isdir)
-			dirs++;
-		else {
-			files++;
-			bytes += e.file_size;
-		}
-		if (wide) {
-			char n[80];
-			snprintf(n, sizeof(n), isdir ? "[%.13s]" : "%.15s", e.name);
-			printf("%-16s", n);
-			if (++col == 5) {
-				printf("\n");
-				col = 0;
-				if (pause && page_pause(&lines))
-					break;
-			}
-		} else {
-			char t[32], sz[24];
-			fmt_time(t, sizeof(t), e.mtime);
-			if (isdir)
-				printf("%s    <DIR>          %s\n", t, e.name);
-			else {
-				fmt_num(sz, sizeof(sz), e.file_size);
-				printf("%s %17s %s\n", t, sz, e.name);
-			}
-			if (pause && page_pause(&lines))
-				break;
-		}
-		if (interrupted())
-			break;
-	}
-	if (wide && col)
-		printf("\n");
-	API->d_close(h);
-	if (files == 0 && dirs == 0) {
-		printf("File not found\n");
-		return 1;
-	}
-	char b[24], f[24];
-	fmt_num(b, sizeof(b), bytes);
-	fmt_num(f, sizeof(f), di.free_bytes);
-	printf("%16u file(s) %17s bytes\n", files, b);
-	printf("%16u dir(s)  %17s bytes free\n", dirs, f);
-	return 0;
-}
-
 static int cmd_cd(int argc, char **argv)
 {
 	char buf[300];
@@ -455,54 +350,6 @@ static int copy_file(const char *src, const char *dst)
 	return 0;
 }
 
-typedef struct {
-	const char *dest;
-	int dest_is_dir;
-	int copied;
-} copy_ctx_t;
-
-static int copy_one(const char *path, const char *name, void *vctx)
-{
-	copy_ctx_t *c = vctx;
-	char dst[300];
-	if (c->dest_is_dir)
-		join(dst, sizeof(dst), c->dest, name);
-	else
-		snprintf(dst, sizeof(dst), "%s", c->dest);
-	char a[300], b[300];
-	if (API->path_full(path, a, sizeof(a)) == 0 && API->path_full(dst, b, sizeof(b)) == 0 && !strcasecmp(a, b)) {
-		printf("File cannot be copied onto itself\n");
-		return 0;
-	}
-	printf("%s\n", name);
-	int r = copy_file(path, dst);
-	if (r < 0)
-		printf("%s\n", API->strerror(-r));
-	else
-		c->copied++;
-	return 0;
-}
-
-static int cmd_copy(int argc, char **argv)
-{
-	if (argc < 2) {
-		printf("Required parameter missing\n");
-		return 1;
-	}
-	copy_ctx_t c = { .dest = argc > 2 ? argv[2] : ".", .copied = 0 };
-	char dfull[300];
-	c.dest_is_dir = API->path_full(c.dest, dfull, sizeof(dfull)) == 0 && (is_dir(dfull) || (strlen(c.dest) == 2 && c.dest[1] == ':'));
-	if (c.dest_is_dir)
-		c.dest = dfull;
-	int r = for_each(argv[1], copy_one, &c, 0);
-	if (r < 0) {
-		err(r);
-		return 1;
-	}
-	printf("%9d file(s) copied\n", c.copied);
-	return c.copied ? 0 : 1;
-}
-
 static int cmd_ren(int argc, char **argv)
 {
 	if (argc < 3) {
@@ -608,6 +455,838 @@ static int ask_key(const char *keys)
 			printf("%c\n", k);
 			return k;
 		}
+	}
+}
+
+/* ---- DIR ---- */
+
+typedef struct {
+	int wide, pause, bare, sub;
+	uint32_t on, off;            /* entries need every attribute in on and none in off */
+	char order[8];               /* sort keys N E S D G; lower case = reversed */
+	int lines, stop, cols;
+	unsigned files, dirs, tfiles, tdirs, listed;
+	unsigned long long bytes, tbytes;
+} dir_t;
+
+static const char *s_dir_order;
+
+static const char *name_ext(const char *n)
+{
+	const char *d = strrchr(n, '.');
+	return d ? d + 1 : "";
+}
+
+static int dir_cmp(const void *a, const void *b)
+{
+	const p4dos_dirent_t *x = a, *y = b;
+	for (const char *o = s_dir_order; *o; o++) {
+		int r = 0;
+		switch (toupper((unsigned char)*o)) {
+		case 'N': r = strcasecmp(x->name, y->name); break;
+		case 'E': r = strcasecmp(name_ext(x->name), name_ext(y->name)); break;
+		case 'S': r = x->file_size < y->file_size ? -1 : x->file_size > y->file_size; break;
+		case 'D': r = x->mtime < y->mtime ? -1 : x->mtime > y->mtime; break;
+		case 'G': r = !(x->attr & P4DOS_ATTR_DIR) - !(y->attr & P4DOS_ATTR_DIR); break;
+		}
+		if (islower((unsigned char)*o))
+			r = -r;
+		if (r)
+			return r;
+	}
+	return 0;
+}
+
+static void dir_nl(dir_t *d)
+{
+	printf("\n");
+	if (d->pause && page_pause(&d->lines))
+		d->stop = 1;
+	if (interrupted())
+		d->stop = 1;
+}
+
+static int dir_attr_ok(const dir_t *d, uint32_t attr)
+{
+	return (attr & d->on) == d->on && !(attr & d->off);
+}
+
+static void dir_summary(dir_t *d, unsigned files, unsigned long long bytes)
+{
+	char b[24];
+	fmt_num(b, sizeof(b), bytes);
+	printf("%16u file(s) %17s bytes", files, b);
+	dir_nl(d);
+}
+
+/* one directory (and, with /S, those below it); returns <0 if it cannot be read */
+static int dir_list(dir_t *d, const char *dir, const char *pat)
+{
+	dlist_t l;
+	int r = dlist_read(dir, &l);
+	if (r < 0)
+		return r;
+	if (d->order[0]) {
+		s_dir_order = d->order;
+		qsort(l.e, l.n, sizeof(*l.e), dir_cmp);
+	}
+	const int dots = !d->bare && strlen(dir) > 3 && wild_match(pat, "..") &&
+	                 !(d->on & ~P4DOS_ATTR_DIR) && !(d->off & P4DOS_ATTR_DIR);
+	int shown = 0;
+	for (int i = 0; i < l.n; i++)
+		if (wild_match(pat, l.e[i].name) && dir_attr_ok(d, l.e[i].attr))
+			shown++;
+	if (shown || (dots && !d->sub)) {
+		unsigned files = 0, dirs = 0, col = 0;
+		unsigned long long bytes = 0;
+		char path[300];
+		if (!d->bare) {
+			printf(" Directory of %s", dir);
+			dir_nl(d);
+			dir_nl(d);
+		}
+		if (dots && !d->stop) {
+			if (d->wide) {
+				printf("%-16s%-16s", "[.]", "[..]");
+				col = 2;
+			} else {
+				printf("%-20s<DIR>          .", "");
+				dir_nl(d);
+				printf("%-20s<DIR>          ..", "");
+				dir_nl(d);
+			}
+			dirs += 2;
+		}
+		for (int i = 0; i < l.n && !d->stop; i++) {
+			const p4dos_dirent_t *e = &l.e[i];
+			if (!wild_match(pat, e->name) || !dir_attr_ok(d, e->attr))
+				continue;
+			const int isdir = e->attr & P4DOS_ATTR_DIR;
+			if (isdir) {
+				dirs++;
+			} else {
+				files++;
+				bytes += e->file_size;
+			}
+			if (d->bare) {
+				if (d->sub) {
+					join(path, sizeof(path), dir, e->name);
+					printf("%s", path);
+				} else {
+					printf("%s", e->name);
+				}
+				dir_nl(d);
+			} else if (d->wide) {
+				char n[80];
+				snprintf(n, sizeof(n), isdir ? "[%.13s]" : "%.15s", e->name);
+				printf("%-16s", n);
+				if (++col == (unsigned)d->cols) {
+					col = 0;
+					dir_nl(d);
+				}
+			} else {
+				char t[32], sz[24];
+				fmt_time(t, sizeof(t), e->mtime);
+				if (isdir) {
+					printf("%s    <DIR>          %s", t, e->name);
+				} else {
+					fmt_num(sz, sizeof(sz), e->file_size);
+					printf("%s %17s %s", t, sz, e->name);
+				}
+				dir_nl(d);
+			}
+		}
+		if (d->wide && col)
+			dir_nl(d);
+		if (!d->bare && !d->stop) {
+			dir_summary(d, files, bytes);
+			if (d->sub)
+				dir_nl(d);
+		}
+		d->files += files;
+		d->dirs += dirs;
+		d->bytes += bytes;
+		d->listed++;
+	}
+	if (d->sub) {
+		char path[300];
+		for (int i = 0; i < l.n && !d->stop; i++)
+			if (l.e[i].attr & P4DOS_ATTR_DIR) {
+				join(path, sizeof(path), dir, l.e[i].name);
+				dir_list(d, path, pat);
+			}
+	}
+	free(l.e);
+	return 0;
+}
+
+/* one switch of DIR ("W", "A:HR", "O-D", "-P"...); 0 if it is not known */
+static int dir_switch(dir_t *d, const char *s)
+{
+	const int neg = s[0] == '-';
+	if (neg)
+		s++;
+	const char c = (char)toupper((unsigned char)s[0]);
+	const char *v = s + 1;
+	if (*v == ':')
+		v++;
+	if ((c == 'W' || c == 'P' || c == 'B' || c == 'S') && !s[1]) {
+		int *f = c == 'W' ? &d->wide : c == 'P' ? &d->pause : c == 'B' ? &d->bare : &d->sub;
+		*f = !neg;
+		return 1;
+	}
+	if (c == 'A' && !neg) {
+		d->on = d->off = 0;
+		for (int n = 0; v[0]; v++) {
+			uint32_t bit = 0;
+			const int minus = v[0] == '-';
+			if (minus && !*++v)
+				return 0;
+			switch (toupper((unsigned char)v[0])) {
+			case 'D': bit = P4DOS_ATTR_DIR; break;
+			case 'H': bit = P4DOS_ATTR_HIDDEN; break;
+			case 'S': bit = P4DOS_ATTR_SYSTEM; break;
+			case 'R': bit = P4DOS_ATTR_RDONLY; break;
+			case 'A': bit = P4DOS_ATTR_ARCHIVE; break;
+			default: return 0;
+			}
+			if (minus)
+				d->off |= bit;
+			else
+				d->on |= bit;
+			n++;
+		}
+		return 1;
+	}
+	if (c == 'O') {
+		if (neg) {
+			d->order[0] = 0;
+			return 1;
+		}
+		if (!*v) {
+			snprintf(d->order, sizeof(d->order), "GN");
+			return 1;
+		}
+		int n = 0;
+		for (; *v && n < (int)sizeof(d->order) - 1; v++) {
+			const int minus = *v == '-';
+			if (minus && !*++v)
+				return 0;
+			const char k = (char)toupper((unsigned char)*v);
+			if (!strchr("NESDG", k))
+				return 0;
+			d->order[n++] = minus ? (char)tolower(k) : k;
+		}
+		d->order[n] = 0;
+		return 1;
+	}
+	return 0;
+}
+
+/* "/W/P" or "/A:H": every switch of a word; 0 and the message if one is not known */
+static int dir_switches(dir_t *d, const char *w)
+{
+	char buf[64];
+	snprintf(buf, sizeof(buf), "%s", w);
+	for (char *s = buf; *s;) {
+		while (*s == '/')
+			s++;
+		if (!*s)
+			break;
+		char *e = strchr(s, '/');
+		if (e)
+			*e = 0;
+		if (!dir_switch(d, s)) {
+			printf("Invalid switch - /%s\n", s);
+			return 0;
+		}
+		if (!e)
+			break;
+		s = e + 1;
+	}
+	return 1;
+}
+
+static int cmd_dir(int argc, char **argv)
+{
+	dir_t d = { 0 };
+	d.off = P4DOS_ATTR_HIDDEN | P4DOS_ATTR_SYSTEM;
+	const char *target = NULL;
+	/* DIRCMD: switches DIR uses every time (a wrong one is ignored) */
+	const char *dc = API->env_get("DIRCMD");
+	if (dc && *dc) {
+		char buf[LINE];
+		snprintf(buf, sizeof(buf), "%s", dc);
+		for (char *w = strtok(buf, " "); w; w = strtok(NULL, " ")) {
+			dir_t t = d;
+			if (w[0] == '/' && dir_switches(&t, w))
+				d = t;
+		}
+	}
+	for (int i = 1; i < argc; i++) {
+		if (argv[i][0] == '/') {
+			if (!dir_switches(&d, argv[i]))
+				return 1;
+		} else if (!target) {
+			target = argv[i];
+		} else {
+			printf("Too many parameters - %s\n", argv[i]);
+			return 1;
+		}
+	}
+	char full[300], dir[300], pat[128];
+	if (API->path_full(target ? target : ".", full, sizeof(full)) < 0) {
+		err(-P4DOS_ENODEV);
+		return 1;
+	}
+	if (!has_wild(full) && is_dir(full)) {
+		snprintf(dir, sizeof(dir), "%s", full);
+		snprintf(pat, sizeof(pat), "*");
+	} else {
+		split_path(full, dir, sizeof(dir), pat, sizeof(pat));
+	}
+	int cols = 80;
+	API->con_size(&cols, NULL);
+	d.cols = cols / 16 > 0 ? cols / 16 : 1;
+	p4dos_drive_info_t di = { .size = sizeof(di) };
+	int r = API->drv_info(full[0], &di);
+	if (r < 0) {
+		err(r);
+		return 1;
+	}
+	if (!d.bare) {
+		if (di.label[0])
+			printf(" Volume in drive %c is %s", full[0], di.label);
+		else
+			printf(" Volume in drive %c has no label", full[0]);
+		dir_nl(&d);
+		d.lines = 2;
+	}
+	r = dir_list(&d, dir, pat);
+	if (r < 0) {
+		printf(r == -P4DOS_ENOENT ? "Path not found\n" : "%s\n", API->strerror(-r));
+		return 1;
+	}
+	if (d.stop)
+		return 1;
+	if (!d.listed) {
+		if (!d.bare)
+			printf("\n");
+		printf("File not found\n");
+		return 1;
+	}
+	if (!d.bare) {
+		char f[24];
+		if (d.sub) {
+			printf("Total Files Listed:");
+			dir_nl(&d);
+			dir_summary(&d, d.files, d.bytes);
+		}
+		fmt_num(f, sizeof(f), di.free_bytes);
+		printf("%16u dir(s)  %17s bytes free\n", d.dirs, f);
+	}
+	return 0;
+}
+
+/* ---- COPY, MOVE ---- */
+
+/* COPYCMD=/Y or /-Y; without it COPY and MOVE ask before overwriting, except in batch files */
+static int overwrite_default(void)
+{
+	const char *c = API->env_get("COPYCMD");
+	if (c && !strcasecmp(c, "/Y"))
+		return 1;
+	if (c && !strcasecmp(c, "/-Y"))
+		return 0;
+	return s_batch_depth > 0;
+}
+
+/* 1 = go on (dst is new, or the user said yes), 0 = leave it */
+static int ask_overwrite(const char *dst, int *yes)
+{
+	p4dos_stat_t st = { .size = sizeof(st) };
+	if (*yes || API->f_stat(dst, &st) != 0)
+		return 1;
+	printf("Overwrite %s (Yes/No/All)?", dst);
+	const int k = ask_key("YNA");
+	if (k == 'A')
+		*yes = 1;
+	return k != 'N';
+}
+
+static int is_con(const char *s)
+{
+	return !strcasecmp(s, "CON") || !strcasecmp(s, "CON:");
+}
+
+/* COPY CON file: what is typed, until Ctrl+Z or F6 (Ctrl+C gives up); 1 = given up */
+static int copy_con(const char *dst)
+{
+	int fd = API->f_open(dst, P4DOS_O_WRONLY | P4DOS_O_CREAT | P4DOS_O_TRUNC);
+	if (fd < 0)
+		return fd;
+	int r = 0;
+	if (std_redirected(0)) {
+		char buf[512];
+		int32_t n;
+		while ((n = API->f_read(0, buf, sizeof(buf))) > 0) {
+			const char *z = memchr(buf, 0x1A, n);
+			const int32_t m = z ? z - buf : n;
+			if (API->f_write(fd, buf, m) != m) {
+				r = -P4DOS_ENOSPC;
+				break;
+			}
+			if (z)
+				break;
+		}
+	} else {
+		char line[256];
+		int len = 0;
+		for (;;) {
+			fflush(stdout);
+			const int k = API->con_getkey();
+			if (k == 0x1A || k == P4DOS_KEY_F6) {
+				printf("^Z\n");
+				if (len && API->f_write(fd, line, len) != len)
+					r = -P4DOS_ENOSPC;
+				break;
+			}
+			if (k == 3) {
+				printf("^C\n");
+				r = 1;
+				break;
+			}
+			if (k == P4DOS_KEY_ENTER) {
+				printf("\n");
+				line[len++] = '\r';
+				line[len++] = '\n';
+				if (API->f_write(fd, line, len) != len) {
+					r = -P4DOS_ENOSPC;
+					break;
+				}
+				len = 0;
+			} else if (k == P4DOS_KEY_BACKSPACE) {
+				if (len) {
+					len--;
+					printf("\b \b");
+				}
+			} else if (k >= 0x20 && k <= 0xFF && k != 0x7F && len < (int)sizeof(line) - 2) {
+				line[len++] = (char)k;
+				putchar(k);
+			}
+		}
+	}
+	const int c = API->f_close(fd);
+	if (r == 0)
+		r = c;
+	if (r)
+		API->f_unlink(dst);
+	return r;
+}
+
+/* the contents of src added to the open file fd */
+static int append_file(int fd, const char *src)
+{
+	int in = API->f_open(src, P4DOS_O_RDONLY);
+	if (in < 0)
+		return in;
+	char *buf = malloc(32 * 1024);
+	int r = buf ? 0 : -P4DOS_ENOMEM;
+	while (r == 0) {
+		const int32_t n = API->f_read(in, buf, 32 * 1024);
+		if (n <= 0) {
+			r = n;
+			break;
+		}
+		const int32_t w = API->f_write(fd, buf, n);
+		if (w != n)
+			r = w < 0 ? w : -P4DOS_ENOSPC;
+	}
+	free(buf);
+	API->f_close(in);
+	return r;
+}
+
+typedef struct {
+	const char *dest;
+	int dest_is_dir, yes, copied, failed;
+	int fd;                  /* concatenation: the file being written */
+	char target[300];        /* its full name (a source with that name is skipped) */
+	int sources;
+} copy_ctx_t;
+
+static int copy_one(const char *path, const char *name, void *vctx)
+{
+	copy_ctx_t *c = vctx;
+	char dst[300], a[300];
+	if (c->dest_is_dir)
+		join(dst, sizeof(dst), c->dest, name);
+	else
+		snprintf(dst, sizeof(dst), "%s", c->dest);
+	API->path_full(path, a, sizeof(a));
+	char b[300];
+	if (API->path_full(dst, b, sizeof(b)) == 0 && !strcasecmp(a, b)) {
+		printf("File cannot be copied onto itself\n");
+		c->failed++;
+		return 0;
+	}
+	if (!ask_overwrite(b, &c->yes))
+		return 0;
+	printf("%s\n", name);
+	int r = copy_file(path, dst);
+	if (r < 0) {
+		printf("%s\n", API->strerror(-r));
+		c->failed++;
+	} else {
+		c->copied++;
+	}
+	return 0;
+}
+
+static int concat_one(const char *path, const char *name, void *vctx)
+{
+	(void)name;
+	copy_ctx_t *c = vctx;
+	char a[300];
+	API->path_full(path, a, sizeof(a));
+	if (!strcasecmp(a, c->target)) {
+		if (c->sources)   /* the target named again later: its old contents are gone */
+			printf("Content of destination lost before copy\n");
+		c->sources++;
+		return 0;
+	}
+	printf("%s\n", a);
+	int r = append_file(c->fd, a);
+	if (r < 0) {
+		printf("%s\n", API->strerror(-r));
+		c->failed++;
+	}
+	c->sources++;
+	return 0;
+}
+
+/* COPY [/Y|/-Y] src[+src...] [dest]; COPY CON file; COPY *.TXT ALL.TXT joins the files */
+static int cmd_copy(int argc, char **argv)
+{
+	copy_ctx_t c = { .yes = overwrite_default(), .fd = -1 };
+	char *tok[MAX_ARGS];
+	int nt = 0;
+	for (int i = 1; i < argc; i++) {
+		const char *o = opt(argv[i]);
+		if (!o)
+			tok[nt++] = argv[i];
+		else if (!strcmp(o, "Y"))
+			c.yes = 1;
+		else if (!strcmp(o, "-Y"))
+			c.yes = 0;
+		else if (strcmp(o, "A") && strcmp(o, "B") && strcmp(o, "V")) {
+			printf("Invalid switch - %s\n", argv[i]);
+			return 1;
+		}
+	}
+	if (!nt) {
+		printf("Required parameter missing\n");
+		return 1;
+	}
+	/* the sources: "A+B", "A + B", "A +B"... */
+	char srcs[LINE * 2];
+	int i = 0;
+	snprintf(srcs, sizeof(srcs), "%s", tok[i++]);
+	while (i < nt && (tok[i][0] == '+' || srcs[strlen(srcs) - 1] == '+'))
+		strncat(srcs, tok[i++], sizeof(srcs) - strlen(srcs) - 1);
+	const char *dest = i < nt ? tok[i++] : NULL;
+	if (i < nt) {
+		printf("Too many parameters - %s\n", tok[i]);
+		return 1;
+	}
+	char *part[16];
+	int np = 0;
+	for (char *s = strtok(srcs, "+"); s && np < 16; s = strtok(NULL, "+"))
+		part[np++] = s;
+	if (!np) {
+		printf("Required parameter missing\n");
+		return 1;
+	}
+
+	char dfull[300];
+	if (np == 1 && is_con(part[0])) {
+		if (!dest || API->path_full(dest, dfull, sizeof(dfull)) < 0 || is_dir(dfull)) {
+			printf("Invalid destination\n");
+			return 1;
+		}
+		if (!ask_overwrite(dfull, &c.yes))
+			return 1;
+		int r = copy_con(dfull);
+		if (r < 0)
+			err(r);
+		printf("%9d file(s) copied\n", r == 0);
+		return r != 0;
+	}
+
+	int dest_dir = 0;
+	if (dest) {
+		if (API->path_full(dest, dfull, sizeof(dfull)) < 0) {
+			err(-P4DOS_ENODEV);
+			return 1;
+		}
+		const size_t dl = strlen(dest);
+		dest_dir = is_dir(dfull) || dest[dl - 1] == ':' || dest[dl - 1] == '\\';
+	}
+	const int concat = np > 1 || (has_wild(part[0]) && dest && !dest_dir && !has_wild(dest));
+	if (!concat) {
+		c.dest = dest ? dfull : ".";
+		c.dest_is_dir = dest ? dest_dir : 1;
+		if (!dest)
+			API->path_full(".", dfull, sizeof(dfull)), c.dest = dfull;
+		int r = for_each(part[0], copy_one, &c, 0);
+		if (r <= 0) {
+			printf(r == 0 || r == -P4DOS_ENOENT ? "File not found - %s\n" : "%s\n",
+			       r == 0 || r == -P4DOS_ENOENT ? part[0] : API->strerror(-r));
+			return 1;
+		}
+		printf("%9d file(s) copied\n", c.copied);
+		return c.copied ? 0 : 1;
+	}
+
+	/* joining files: into dest, or added to the first source */
+	int first = 0;
+	if (dest) {
+		if (dest_dir) {
+			printf("Invalid destination\n");
+			return 1;
+		}
+		snprintf(c.target, sizeof(c.target), "%s", dfull);
+		int y = c.yes;
+		if (!ask_overwrite(c.target, &y))
+			return 1;
+		c.fd = API->f_open(c.target, P4DOS_O_WRONLY | P4DOS_O_CREAT | P4DOS_O_TRUNC);
+	} else {
+		if (has_wild(part[0]) || API->path_full(part[0], c.target, sizeof(c.target)) < 0) {
+			printf("Invalid destination\n");
+			return 1;
+		}
+		printf("%s\n", c.target);
+		c.fd = API->f_open(c.target, P4DOS_O_WRONLY | P4DOS_O_APPEND);
+		if (c.fd >= 0)
+			API->f_lseek(c.fd, 0, P4DOS_SEEK_END);
+		first = 1;
+		c.sources = 1;
+	}
+	if (c.fd < 0) {
+		err(c.fd);
+		return 1;
+	}
+	for (int k = first; k < np; k++) {
+		int r = for_each(part[k], concat_one, &c, 0);
+		if (r == 0 || r == -P4DOS_ENOENT)
+			printf("File not found - %s\n", part[k]);
+		else if (r < 0)
+			err(r);
+	}
+	const int r = API->f_close(c.fd);
+	if (r < 0)
+		err(r);
+	printf("%9d file(s) copied\n", r == 0 && !c.failed);
+	return r < 0 || c.failed;
+}
+
+typedef struct {
+	const char *dest;
+	int dest_is_dir, yes, moved, failed;
+} move_t;
+
+static int move_one(const char *path, const char *name, void *vctx)
+{
+	move_t *m = vctx;
+	char a[300], dst[300];
+	API->path_full(path, a, sizeof(a));
+	if (m->dest_is_dir)
+		join(dst, sizeof(dst), m->dest, name);
+	else
+		snprintf(dst, sizeof(dst), "%s", m->dest);
+	if (!strcasecmp(a, dst))
+		return 0;
+	p4dos_stat_t ss = { .size = sizeof(ss) }, ds = { .size = sizeof(ds) };
+	API->f_stat(a, &ss);
+	int r = 0;
+	if (API->f_stat(dst, &ds) == 0) {
+		if ((ss.attr | ds.attr) & P4DOS_ATTR_DIR) {
+			printf("%s => %s [%s]\n", a, dst, "Destination already exists");
+			m->failed++;
+			return 0;
+		}
+		if (!ask_overwrite(dst, &m->yes))
+			return 0;
+		if (ds.attr & P4DOS_ATTR_RDONLY)
+			API->f_chmod(dst, 0, P4DOS_ATTR_RDONLY);
+		r = API->f_unlink(dst);
+	}
+	if (r == 0)
+		r = API->f_rename(a, dst);
+	if (r == -P4DOS_EXDEV && !(ss.attr & P4DOS_ATTR_DIR)) {
+		/* another drive: copy, then delete the original */
+		r = copy_file(a, dst);
+		if (r == 0) {
+			if (ss.attr & P4DOS_ATTR_RDONLY)
+				API->f_chmod(a, 0, P4DOS_ATTR_RDONLY);
+			r = API->f_unlink(a);
+		}
+	}
+	printf("%s => %s [%s]\n", a, dst, r < 0 ? API->strerror(-r) : "ok");
+	if (r < 0)
+		m->failed++;
+	else
+		m->moved++;
+	return 0;
+}
+
+/* MOVE [/Y|/-Y] files[,files...] dest: moves files (to another drive too) or renames a directory */
+static int cmd_move(int argc, char **argv)
+{
+	move_t m = { .yes = overwrite_default() };
+	char *tok[MAX_ARGS];
+	int nt = 0;
+	for (int i = 1; i < argc; i++) {
+		const char *o = opt(argv[i]);
+		if (!o)
+			tok[nt++] = argv[i];
+		else if (!strcmp(o, "Y"))
+			m.yes = 1;
+		else if (!strcmp(o, "-Y"))
+			m.yes = 0;
+		else {
+			printf("Invalid switch - %s\n", argv[i]);
+			return 1;
+		}
+	}
+	if (nt < 2) {
+		printf("Required parameter missing\n");
+		return 1;
+	}
+	char srcs[LINE * 2] = "";
+	for (int i = 0; i < nt - 1; i++) {
+		if (i)
+			strncat(srcs, ",", sizeof(srcs) - strlen(srcs) - 1);
+		strncat(srcs, tok[i], sizeof(srcs) - strlen(srcs) - 1);
+	}
+	const char *dest = tok[nt - 1];
+	char dfull[300];
+	if (API->path_full(dest, dfull, sizeof(dfull)) < 0) {
+		err(-P4DOS_ENODEV);
+		return 1;
+	}
+	const size_t dl = strlen(dest);
+	const int ends = dest[dl - 1] == '\\' || dest[dl - 1] == ':';
+	m.dest_is_dir = is_dir(dfull) || ends;
+	if (ends && !is_dir(dfull)) {
+		int r = make_dirs(dfull);
+		if (r < 0) {
+			err(r);
+			return 1;
+		}
+	}
+	const int many = strchr(srcs, ',') || has_wild(srcs);
+	if (many && !m.dest_is_dir) {
+		printf("Cannot move multiple files to a single file\n");
+		return 1;
+	}
+	m.dest = dfull;
+	for (char *s = strtok(srcs, ","); s; s = strtok(NULL, ",")) {
+		int r = for_each(s, move_one, &m, 0);
+		if (r == 0 || r == -P4DOS_ENOENT)
+			printf("File not found - %s\n", s);
+		else if (r < 0)
+			err(r);
+	}
+	return m.failed || !m.moved;
+}
+
+/* ---- CHOICE ---- */
+
+/* CHOICE [/C[:]keys] [/N] [/S] [/T[:]c,nn | /T nn /D c] [/M text] [text]: ERRORLEVEL is the
+ * position of the key pressed (1 = the first) */
+static int cmd_choice(int argc, char **argv)
+{
+	char keys[40] = "YN", text[LINE * 2] = "";
+	int nolist = 0, cs = 0, tdef = 0, tsec = -1;
+	for (int i = 1; i < argc; i++) {
+		const char *a = argv[i];
+		if (a[0] == '/' && a[1]) {
+			const char c = (char)toupper((unsigned char)a[1]);
+			const char *v = a + 2;
+			if (*v == ':')
+				v++;
+			if (!*v && strchr("CTDM", c) && i + 1 < argc)
+				v = argv[++i];
+			if (c == 'C' && *v)
+				snprintf(keys, sizeof(keys), "%s", v);
+			else if (c == 'N' && !a[2])
+				nolist = 1;
+			else if (c == 'S' && !a[2])
+				cs = 1;
+			else if (c == 'T' && *v) {
+				if (v[0] && v[1] == ',') {
+					tdef = (unsigned char)v[0];
+					tsec = atoi(v + 2);
+				} else {
+					tsec = atoi(v);
+				}
+			} else if (c == 'D' && *v)
+				tdef = (unsigned char)v[0];
+			else if (c == 'M' && *v)
+				snprintf(text, sizeof(text), "%s", v);
+			else {
+				printf("CHOICE: invalid switch - %s\n", a);
+				return 255;
+			}
+		} else {
+			if (text[0])
+				strncat(text, " ", sizeof(text) - strlen(text) - 1);
+			strncat(text, a, sizeof(text) - strlen(text) - 1);
+		}
+	}
+	if (!cs) {
+		for (char *k = keys; *k; k++)
+			*k = (char)toupper((unsigned char)*k);
+		tdef = toupper(tdef);
+	}
+	if (tsec >= 0 && (!tdef || !strchr(keys, tdef))) {
+		printf("CHOICE: the default key for /T must be one of the choices\n");
+		return 255;
+	}
+	printf("%s", text);
+	if (!nolist) {
+		printf("%s[", text[0] ? " " : "");
+		for (const char *k = keys; *k; k++)
+			printf(k[1] ? "%c," : "%c", *k);
+		printf("]?");
+	}
+	fflush(stdout);
+	const uint32_t until = API->time_ms() + (uint32_t)(tsec > 0 ? tsec : 0) * 1000u;
+	for (;;) {
+		int k;
+		if (tsec >= 0) {
+			while (!API->con_kbhit() && (int32_t)(API->time_ms() - until) < 0)
+				API->delay_ms(20);
+			k = API->con_kbhit() ? API->con_getkey() : tdef;
+		} else {
+			k = API->con_getkey();
+		}
+		if (k == 3) {
+			printf("^C\n");
+			return 0;
+		}
+		if (k <= 0 || k > 0xFF)
+			continue;
+		if (!cs)
+			k = toupper(k);
+		const char *p = strchr(keys, k);
+		if (!p) {
+			tsec = -1;   /* a wrong key stops the countdown, as in MS-DOS */
+			continue;
+		}
+		printf("%c\n", k);
+		return (int)(p - keys) + 1;
 	}
 }
 
@@ -1606,11 +2285,12 @@ static int cmd_help(void)
 	       "  CALL file [args]      run a batch file and come back\n"
 	       "  CD / CHDIR [path]     show or change the current directory\n"
 	       "  CLS                   clear the screen\n"
-	       "  COPY src [dest]       copy files (wildcards allowed)\n"
+	       "  CHOICE [/C keys] [/N] [/T c,nn] [text]  ask for a key (ERRORLEVEL = its place)\n"
+	       "  COPY [/Y|/-Y] src[+src] [dest]  copy or join files; COPY CON file: type it in\n"
 	       "  DATE [dd-mm-yyyy]     show or set the date\n"
 	       "  DEL / ERASE files     delete files (wildcards allowed)\n"
 	       "  DELTREE [/Y] path     delete a directory with everything in it\n"
-	       "  DIR [path] [/W] [/P] [/A]  list files\n"
+	       "  DIR [path] [/W /P /B /S] [/A[:]HSRDA] [/O[:]NESDG]  list files (- = not, reversed)\n"
 	       "  FOR %V IN (set) DO cmd  cmd for each item or file (%%V in batch files)\n"
 	       "  GOTO label            jump to :label in a batch file (GOTO :EOF ends it)\n"
 	       "  FIND [/V/C/N/I] \"text\" [files]  lines containing the text\n"
@@ -1621,6 +2301,7 @@ static int cmd_help(void)
 	       "  KEYB [UK|IT|US]       keyboard layout\n"
 	       "  MD / MKDIR dir        make a directory\n"
 	       "  MEM                   show memory\n"
+	       "  MOVE [/Y|/-Y] files dest  move files (to another drive too) or rename a directory\n"
 	       "  MORE [file]           show a screen at a time (command | MORE)\n"
 	       "  MODE [160x60]         text mode: 80x25, 160x45, 160x60, 160x80\n"
 	       "  PATH [dirs]           show or set the program search path\n"
@@ -1644,7 +2325,7 @@ static int cmd_help(void)
 	       "  XCOPY src [dest] [/S] [/E] [/Y] [/Q] [/H]  copy files and directory trees\n"
 	       "  X:                    change the current drive (C: SD card, D: USB drive)\n"
 	       "Programs (.ELF) and batch files (.BAT) run by name.\n"
-	       "  cmd > file   output to a file (>> appends, > NUL discards)\n"
+	       "  cmd > file   output to a file (>> appends, > NUL discards; 2> errors, 2>&1 both)\n"
 	       "  cmd < file   input from a file\n"
 	       "  cmd1 | cmd2  output of cmd1 as input of cmd2 (e.g. DIR | SORT | MORE)\n", stdout);
 	return 0;
@@ -1734,7 +2415,7 @@ static int split_args(char *line, char **argv)
 static const char *s_internal[] = {
 	"CD", "CHDIR", "CLS", "COPY", "DATE", "DEL", "ERASE", "DIR", "ECHO", "EXIT", "HELP", "IPCONFIG", "KEYB", "MODE",
 	"MD", "MKDIR", "MEM", "MORE", "FIND", "SORT", "PATH", "PAUSE", "PLAY", "PROMPT", "REBOOT", "REM", "REN", "RENAME", "RD",
-	"RMDIR", "SET", "XCOPY", "ATTRIB", "TREE", "DELTREE", "TIME", "IF", "FOR", "GOTO", "CALL", "SHIFT", "TYPE", "VER", "VOL", "VOLUME", NULL
+	"RMDIR", "SET", "XCOPY", "ATTRIB", "TREE", "DELTREE", "MOVE", "CHOICE", "TIME", "IF", "FOR", "GOTO", "CALL", "SHIFT", "TYPE", "VER", "VOL", "VOLUME", NULL
 };
 
 static int execute(char *line);
@@ -2210,7 +2891,7 @@ static int execute_cmd(char *line)
 		int n = 0;
 		while (isalpha((unsigned char)line[n]))
 			n++;
-		if (n && (line[n] == '.' || line[n] == '\\' || line[n] == '/')) {
+		if (n && (line[n] == '.' || line[n] == '\\' || line[n] == '/') && !(n == 4 && !strncasecmp(line, "ECHO", 4))) {
 			for (int i = 0; s_internal[i]; i++)
 				if ((int)strlen(s_internal[i]) == n && !strncasecmp(line, s_internal[i], n)) {
 					snprintf(glued, sizeof(glued), "%.*s %s", n, line, line + n);
@@ -2244,7 +2925,7 @@ static int execute_cmd(char *line)
 		else if (!strcasecmp(rest, "OFF"))
 			s_echo = 0;
 		else
-			printf("%s\n", rest);
+			printf("%s\n", line + wn + 1);   /* only the one space after ECHO goes, as in MS-DOS */
 		return 0;
 	}
 	if (!strcasecmp(word, "SET"))
@@ -2303,6 +2984,8 @@ static int execute_cmd(char *line)
 	if (!strcasecmp(c, "RD") || !strcasecmp(c, "RMDIR")) return cmd_rd(argc, argv);
 	if (!strcasecmp(c, "DEL") || !strcasecmp(c, "ERASE")) return cmd_del(argc, argv);
 	if (!strcasecmp(c, "COPY")) return cmd_copy(argc, argv);
+	if (!strcasecmp(c, "MOVE")) return cmd_move(argc, argv);
+	if (!strcasecmp(c, "CHOICE")) return s_errorlevel = cmd_choice(argc, argv);
 	if (!strcasecmp(c, "XCOPY")) return s_errorlevel = cmd_xcopy(argc, argv);
 	if (!strcasecmp(c, "ATTRIB")) return cmd_attrib(argc, argv);
 	if (!strcasecmp(c, "TREE")) return cmd_tree(argc, argv);
@@ -2410,8 +3093,8 @@ static int execute_cmd(char *line)
 
 typedef struct {
 	char *cmd;
-	char in[128], out[128];
-	int append;
+	char in[128], out[128], err[128];
+	int append, err_append, err_out;   /* err_out: 2>&1 */
 } seg_t;
 
 /* takes the file name after < or > out of the line (blanks it); 0 if missing */
@@ -2518,13 +3201,30 @@ static int execute(char *line)
 			seg[ns++].cmd = p + 1;
 		} else if (*p == '<' || *p == '>') {
 			const int out = *p == '>';
+			/* "2>" (standard error) and "1>": the digit right before, at the start of a word */
+			const int digit = out && p > buf && (p[-1] == '1' || p[-1] == '2') &&
+			                  (p - 1 == buf || p[-2] == ' ' || p[-2] == '\t');
+			const int to_err = digit && p[-1] == '2';
+			if (digit)
+				p[-1] = ' ';
 			*p = ' ';
+			int append = 0;
 			if (out) {
-				sg->append = p[1] == '>';
-				if (sg->append)
+				append = p[1] == '>';
+				if (append)
 					*++p = ' ';
 			}
-			if (!take_name(p + 1, out ? sg->out : sg->in, sizeof(sg->out))) {
+			if (to_err && p[1] == '&' && p[2] == '1') {
+				p[1] = p[2] = ' ';
+				p += 2;
+				sg->err_out = 1;
+				continue;
+			}
+			if (to_err)
+				sg->err_append = append;
+			else if (out)
+				sg->append = append;
+			if (!take_name(p + 1, to_err ? sg->err : out ? sg->out : sg->in, sizeof(sg->out))) {
 				printf("Syntax error\n");
 				return 1;
 			}
@@ -2564,11 +3264,29 @@ static int execute(char *line)
 			rc = 1;
 			break;
 		}
+		int errfd = P4DOS_STD_QUERY;
+		if (seg[i].err[0] && (r = open_std(seg[i].err, 1, seg[i].err_append, &errfd)) < 0) {
+			printf("%s - %s\n", API->strerror(-r), seg[i].err);
+			if (in >= 0)
+				API->f_close(in);
+			if (out >= 0)
+				API->f_close(out);
+			rc = 1;
+			break;
+		}
 		fflush(stdout);
+		fflush(stderr);
 		const int old_in = in != P4DOS_STD_QUERY ? API->f_redirect(0, in) : P4DOS_STD_QUERY;
 		const int old_out = out != P4DOS_STD_QUERY ? API->f_redirect(1, out) : P4DOS_STD_QUERY;
+		const int efd = seg[i].err_out ? API->f_redirect(1, P4DOS_STD_QUERY) : errfd;
+		const int old_err = efd != P4DOS_STD_QUERY ? API->f_redirect(2, efd) : P4DOS_STD_QUERY;
 		rc = execute_cmd(seg[i].cmd);
 		fflush(stdout);
+		fflush(stderr);
+		if (old_err != P4DOS_STD_QUERY)
+			API->f_redirect(2, old_err);
+		if (errfd >= 0)
+			API->f_close(errfd);
 		if (old_out != P4DOS_STD_QUERY)
 			API->f_redirect(1, old_out);
 		if (old_in != P4DOS_STD_QUERY)

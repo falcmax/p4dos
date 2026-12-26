@@ -14,9 +14,10 @@ Documentazione: [BIOS](docs/BIOS.md) (avvio, SETUP, monitor, hardware, rete), [A
 (riferimento per scrivere programmi) e [sistema operativo](docs/OS.md) (comandi, batch,
 CONFIG.SYS, redirezione).
 
-Comandi su file e cartelle: `DIR`, `COPY`, `XCOPY` (alberi di cartelle, `/S /E /Y /Q /H`),
-`DEL`, `DELTREE`, `REN`, `MD`, `RD`, `ATTRIB` (+R +H +S +A, `/S`), `TREE` (`/F /A`), `TYPE`, `MORE`,
-`FIND`, `SORT`; l'elenco completo è in [OS.md](docs/OS.md).
+Comandi su file e cartelle: `DIR` (`/W /P /B /S /A:attr /O:ordine`, `DIRCMD`), `COPY` (`A+B`,
+`COPY CON`, `/Y`), `XCOPY` (alberi di cartelle, `/S /E /Y /Q /H`), `MOVE`, `DEL`, `DELTREE`, `REN`,
+`MD`, `RD`, `ATTRIB` (+R +H +S +A, `/S`), `TREE` (`/F /A`), `TYPE`, `MORE`, `FIND`, `SORT`; nei batch
+anche `CHOICE`. `EDIT` è l'editor di testo a tutto schermo. L'elenco completo è in [OS.md](docs/OS.md).
 
 ## Struttura su disco
 
@@ -60,7 +61,8 @@ programmi usano `p4dos_api->con_mode` e `con_size`. Il SETUP si disegna sempre a
 
 Come in DOS: `DIR > ELENCO.TXT` scrive l'uscita in un file, `>>` aggiunge in fondo, `> NUL` la
 butta via, `SORT < NOMI.TXT` legge l'ingresso da un file, `DIR | SORT | MORE` passa l'uscita di un
-comando al successivo. Le pipe girano un comando dopo l'altro attraverso file temporanei
+comando al successivo; `2>` manda in un file i messaggi d'errore dei programmi (stderr), `> file 2>&1`
+uscita ed errori insieme. Le pipe girano un comando dopo l'altro attraverso file temporanei
 `P4PIPE0.TMP`/`P4PIPE1.TMP` in %TEMP% (se la cartella esiste) o in `\P4DOS` del disco di avvio,
 cancellati alla fine.
 
@@ -177,6 +179,7 @@ $PY -I sdk/tools/p4cc.py -o build/KERNEL.ELF os/kernel.c
 $PY -I sdk/tools/p4cc.py -o build/HELLO.ELF programs/hello/hello.c
 $PY -I sdk/tools/p4cc.py -o build/GFXDEMO.ELF programs/gfxdemo/gfxdemo.c
 $PY -I sdk/tools/p4cc.py -o build/VIEW.ELF programs/view/view.c
+$PY -I sdk/tools/p4cc.py -o build/EDIT.ELF programs/edit/edit.c
 ```
 
 Installazione sulla SD dalla seriale (resetta la scheda, entra nel monitor, verifica il CRC):
@@ -193,7 +196,7 @@ In alternativa si copiano i file sulla SD o sulla chiavetta dal PC.
   BIOS non viene intercettata e può bloccare o riavviare la scheda; un errore dentro una
   chiamata al BIOS fatta dal programma riavvia la scheda; la shell (KERNEL.ELF) non si può fermare;
 - newlib-nano: `printf` senza `%lld`/`%llu`; `opendir` della libc non disponibile (usare `p4dos_api->d_open`);
-- niente `2>` (stderr resta sulla console); senza rete l'orologio non è mantenuto allo spegnimento (`DATE`/`TIME`);
+- senza rete l'orologio non è mantenuto allo spegnimento (`DATE`/`TIME`);
 - solo FAT12/16/32 (niente exFAT);
 - grafica: la PPA scala a passi di 1/16 (il blocco scalato viene centrato nel rettangolo
   chiesto); JPEG solo baseline (non progressivi); niente GIF; un'immagine deve stare in PSRAM
