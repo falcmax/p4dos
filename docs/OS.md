@@ -67,6 +67,7 @@ Un comando interno attaccato al suo argomento è riconosciuto: `CD..`, `CD\`, `D
 | Comando | Descrizione |
 |---|---|
 | `X:` | cambia disco (C: microSD, D: chiavetta USB) |
+| `CALL file [argomenti]` | esegue un file batch e torna (vedi *File batch*) |
 | `CD` / `CHDIR [path]` | mostra o cambia la cartella corrente |
 | `CLS` | pulisce lo schermo |
 | `COPY src [dest]` | copia file (caratteri jolly ammessi) |
@@ -75,8 +76,11 @@ Un comando interno attaccato al suo argomento è riconosciuto: `CD..`, `CD\`, `D
 | `DIR [path] [/W] [/P] [/A]` | elenco: `/W` largo, `/P` una schermata alla volta, `/A` anche i file nascosti e di sistema |
 | `ECHO [ON\|OFF\|testo]`, `ECHO.` | mostra un testo o accende/spegne l'eco dei comandi; `ECHO.` scrive una riga vuota |
 | `EXIT` | esce dall'interprete (il BIOS chiede di riavviare) |
+| `FOR %V IN (insieme) DO comando` | ripete il comando per ogni voce (vedi *File batch*) |
+| `GOTO etichetta` | salta a `:etichetta` in un file batch |
 | `FIND [/V /C /N /I] "testo" [files]` | righe che contengono il testo: `/V` quelle che non lo contengono, `/C` solo il conteggio, `/N` numeri di riga, `/I` ignora maiuscole e minuscole. Stato di uscita 0 se trovato, 1 se no, 2 per errore |
 | `HELP`, `?` | elenco dei comandi |
+| `IF [NOT] condizione comando` | esegue il comando se la condizione è vera (vedi *File batch*) |
 | `IPCONFIG` | rete: collegamento, indirizzo, maschera, gateway, MAC, ora da internet, server SSH |
 | `KEYB [UK\|IT\|US]` | layout della tastiera |
 | `MD` / `MKDIR dir` | crea una cartella |
@@ -92,6 +96,7 @@ Un comando interno attaccato al suo argomento è riconosciuto: `CD..`, `CD\`, `D
 | `REN` / `RENAME vecchio nuovo` | rinomina un file |
 | `RD` / `RMDIR dir` | cancella una cartella vuota |
 | `SET [nome[=valore]]` | mostra o imposta le variabili d'ambiente; `SET nome=` la toglie |
+| `SHIFT` | sposta gli argomenti del batch: `%2` diventa `%1` |
 | `SORT [/R] [/+n] [file]` | righe in ordine senza distinguere maiuscole e minuscole; `/R` inverso, `/+n` dalla colonna n |
 | `TIME [hh:mm[:ss]]` | mostra o imposta l'ora |
 | `TYPE file [/P]` | mostra un file di testo (`/P` una schermata alla volta) |
@@ -120,10 +125,69 @@ Programmi esterni nel repository (`programs/`, da copiare in `\P4DOS\BIN`):
 
 - Una riga per comando; righe vuote ed etichette (`:nome`) sono saltate.
 - `@` all'inizio della riga: la riga non viene mostrata anche con `ECHO ON`.
-- `%0`-`%9`: il nome del batch e i suoi argomenti; `%NOME%`: variabile d'ambiente; `%%`: `%`.
-- Un batch può chiamarne un altro (fino a 8 livelli).
 - Ctrl+C o Esc durante il batch: *Terminate batch job (Y/N)? Y*.
-- Non ci sono `GOTO`, `IF`, `FOR`, `CALL` né `SHIFT`.
+- Un batch può chiamarne un altro, con o senza `CALL`, fino a 8 livelli; alla fine si torna al
+  batch che l'ha chiamato (diversamente da MS-DOS, dove senza `CALL` non si torna).
+
+**Variabili nelle righe**
+
+| Scrittura | Valore |
+|---|---|
+| `%0` | il nome del batch come è stato scritto |
+| `%1`-`%9` | gli argomenti (dopo `SHIFT`, quelli successivi) |
+| `%NOME%` | variabile d'ambiente; vuota se non esiste |
+| `%ERRORLEVEL%` | codice di uscita dell'ultimo programma |
+| `%CD%`, `%DATE%`, `%TIME%` | cartella corrente, data `gg/mm/aaaa`, ora `hh:mm:ss` |
+| `%%` | un `%` |
+
+Le variabili `%NOME%`, `%ERRORLEVEL%` ecc. valgono anche al prompt dei comandi; lì una variabile
+che non esiste resta scritta com'è.
+
+**ERRORLEVEL.** È il codice di uscita dell'ultimo programma `.ELF` (255 crash, 254 Ctrl+Break,
+1 se il programma non c'è) o di `FIND` (0 trovato, 1 no, 2 errore). Gli altri comandi interni
+non lo cambiano.
+
+**IF**
+
+| Forma | Vera se |
+|---|---|
+| `IF ERRORLEVEL n comando` | ERRORLEVEL è n o più |
+| `IF EXIST file comando` | il file o la cartella esiste (`D:\` vale se il disco c'è; caratteri jolly ammessi, solo per i file) |
+| `IF stringa1==stringa2 comando` | le stringhe sono uguali, virgolette comprese |
+| `IF /I stringa1==stringa2 comando` | uguali senza distinguere maiuscole e minuscole |
+| `IF NOT ... comando` | la condizione è falsa |
+
+**GOTO etichetta** continua dalla riga dopo `:etichetta` (maiuscole e minuscole non contano);
+`GOTO :EOF` finisce il batch. Un'etichetta che non c'è dà *Label not found* e ferma il batch.
+
+**SHIFT** sposta gli argomenti di uno: `%1` prende il valore di `%2` e così via.
+
+**FOR %%V IN (insieme) DO comando** (al prompt `%V`): esegue il comando una volta per ogni voce
+dell'insieme, separate da spazi, virgole o punti e virgola, sostituendo `%%V`. Una voce con
+caratteri jolly diventa l'elenco dei file corrispondenti, con la cartella come è scritta.
+
+```
+@ECHO OFF
+REM COPIA.BAT: copia i file indicati sulla chiavetta
+IF "%1"=="" GOTO uso
+IF NOT EXIST D:\ GOTO nousb
+:ancora
+IF "%1"=="" GOTO :EOF
+COPY %1 D:\
+SHIFT
+GOTO ancora
+:uso
+ECHO uso: COPIA file [file ...]
+GOTO :EOF
+:nousb
+ECHO inserire la chiavetta USB
+```
+
+```
+FOR %%F IN (*.TXT) DO TYPE %%F
+FIND "errore" LOG.TXT > NUL
+IF ERRORLEVEL 1 ECHO nessun errore
+```
 
 ## Redirezione e pipe
 
@@ -160,6 +224,7 @@ Non c'è `2>`: i messaggi d'errore dei programmi su stderr vanno sempre allo sch
 | Variabile | Uso |
 |---|---|
 | `PATH` | dove cercare programmi e batch |
+| `ERRORLEVEL`, `CD`, `DATE`, `TIME` | calcolate al momento (vedi *File batch*), se non c'è una variabile con lo stesso nome |
 | `PROMPT` | il prompt |
 | `TEMP` | cartella dei file temporanei delle pipe |
 | `COMSPEC` | percorso del sistema (impostata dal BIOS) |

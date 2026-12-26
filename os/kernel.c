@@ -1025,16 +1025,20 @@ static int cmd_set(const char *rest)
 
 static int cmd_help(void)
 {
-	printf("P4-DOS internal commands:\n"
+	fputs("P4-DOS internal commands:\n"
+	       "  CALL file [args]      run a batch file and come back\n"
 	       "  CD / CHDIR [path]     show or change the current directory\n"
 	       "  CLS                   clear the screen\n"
 	       "  COPY src [dest]       copy files (wildcards allowed)\n"
 	       "  DATE [dd-mm-yyyy]     show or set the date\n"
 	       "  DEL / ERASE files     delete files (wildcards allowed)\n"
 	       "  DIR [path] [/W] [/P] [/A]  list files\n"
+	       "  FOR %V IN (set) DO cmd  cmd for each item or file (%%V in batch files)\n"
+	       "  GOTO label            jump to :label in a batch file (GOTO :EOF ends it)\n"
 	       "  FIND [/V/C/N/I] \"text\" [files]  lines containing the text\n"
 	       "  ECHO [ON|OFF|text]    show text, or turn command echo on/off\n"
 	       "  EXIT                  leave the command interpreter\n"
+	       "  IF [NOT] ERRORLEVEL n|EXIST file|[/I] a==b cmd  run cmd if true\n"
 	       "  IPCONFIG              network address and SSH server\n"
 	       "  KEYB [UK|IT|US]       keyboard layout\n"
 	       "  MD / MKDIR dir        make a directory\n"
@@ -1051,6 +1055,7 @@ static int cmd_help(void)
 	       "  REN / RENAME old new  rename a file\n"
 	       "  RD / RMDIR dir        remove an empty directory\n"
 	       "  SET [name[=value]]    show or set environment variables\n"
+	       "  SHIFT                 move the batch arguments: %2 becomes %1...\n"
 	       "  SORT [/R] [/+n] [file] sort lines (/R reverse, /+n from column n)\n"
 	       "  TIME [hh:mm[:ss]]     show or set the time\n"
 	       "  TYPE file [/P]        show a text file (/P: a screen at a time)\n"
@@ -1061,7 +1066,7 @@ static int cmd_help(void)
 	       "Programs (.ELF) and batch files (.BAT) run by name.\n"
 	       "  cmd > file   output to a file (>> appends, > NUL discards)\n"
 	       "  cmd < file   input from a file\n"
-	       "  cmd1 | cmd2  output of cmd1 as input of cmd2 (e.g. DIR | SORT | MORE)\n");
+	       "  cmd1 | cmd2  output of cmd1 as input of cmd2 (e.g. DIR | SORT | MORE)\n", stdout);
 	return 0;
 }
 
@@ -1110,15 +1115,15 @@ static int run_external(int argc, char **argv)
 	int r = API->exec(argv[0], argc, argv);
 	if (r == -P4DOS_ENOENT) {
 		printf("Bad command or file name\n");
-		return 1;
+		return s_errorlevel = 1;
 	}
 	if (r < 0) {
 		err(r);
-		return 1;
+		return s_errorlevel = 1;
 	}
 	/* a program may leave the colours or the cursor changed */
 	API->con_cursor(1);
-	return r;
+	return s_errorlevel = r;
 }
 
 static int split_args(char *line, char **argv)
@@ -1149,39 +1154,130 @@ static int split_args(char *line, char **argv)
 static const char *s_internal[] = {
 	"CD", "CHDIR", "CLS", "COPY", "DATE", "DEL", "ERASE", "DIR", "ECHO", "EXIT", "HELP", "IPCONFIG", "KEYB", "MODE",
 	"MD", "MKDIR", "MEM", "MORE", "FIND", "SORT", "PATH", "PAUSE", "PLAY", "PROMPT", "REBOOT", "REM", "REN", "RENAME", "RD",
-	"RMDIR", "SET", "TIME", "TYPE", "VER", "VOL", "VOLUME", NULL
+	"RMDIR", "SET", "TIME", "IF", "FOR", "GOTO", "CALL", "SHIFT", "TYPE", "VER", "VOL", "VOLUME", NULL
 };
 
 static int execute(char *line);
 
-/* %0-%9 in batch lines, %NAME% from the environment */
-static void expand(const char *in, char *out, size_t max, int argc, char **argv)
+/* the batch file running now (GOTO, SHIFT and %0-%9 act on it) */
+typedef struct batch {
+	char *text;                 /* the whole file */
+	size_t len, pos;            /* pos: start of the next line */
+	int argc, shift;
+	char **argv;
+	int done;                   /* GOTO :EOF, or a label not found */
+} batch_t;
+
+static batch_t *s_batch;
+
+/* %0-%9 (batch arguments, after SHIFT), %NAME% from the environment, %ERRORLEVEL%, %CD%,
+ * %DATE%, %TIME%; %% is %. keep: unknown names stay as written (the command prompt) */
+static void expand(const char *in, char *out, size_t max, int argc, char **argv, int keep)
 {
 	size_t o = 0;
+	const int shift = s_batch && argv == s_batch->argv ? s_batch->shift : 0;
+	char tmp[300];
 	while (*in && o < max - 1) {
-		if (in[0] == '%' && in[1] == '%') {
+		const char *v = NULL;
+		if (in[0] == '%' && in[1] == '%' && argv) {
 			out[o++] = '%';
 			in += 2;
+			continue;
 		} else if (in[0] == '%' && isdigit((unsigned char)in[1]) && argv) {
-			const int i = in[1] - '0';
+			const int i = in[1] - '0' + shift;
 			if (i < argc)
-				for (const char *a = argv[i]; *a && o < max - 1; a++)
-					out[o++] = *a;
+				v = argv[i];
 			in += 2;
-		} else if (in[0] == '%' && strchr(in + 1, '%')) {
+		} else if (in[0] == '%' && in[1] && in[1] != ' ' && strchr(in + 1, '%')) {
 			const char *e = strchr(in + 1, '%');
 			char name[64];
 			snprintf(name, sizeof(name), "%.*s", (int)(e - in - 1), in + 1);
-			const char *v = API->env_get(name);
-			if (v)
-				for (; *v && o < max - 1; v++)
-					out[o++] = *v;
+			v = API->env_get(name);
+			p4dos_time_t t = { .size = sizeof(t) };
+			if (v) {
+			} else if (!strcasecmp(name, "ERRORLEVEL")) {
+				snprintf(tmp, sizeof(tmp), "%d", s_errorlevel);
+				v = tmp;
+			} else if (!strcasecmp(name, "CD")) {
+				API->dir_get(0, tmp, sizeof(tmp));
+				v = tmp;
+			} else if (!strcasecmp(name, "DATE") && API->time_get(&t) == 0) {
+				snprintf(tmp, sizeof(tmp), "%02u/%02u/%04u", t.day, t.month, t.year);
+				v = tmp;
+			} else if (!strcasecmp(name, "TIME") && API->time_get(&t) == 0) {
+				snprintf(tmp, sizeof(tmp), "%02u:%02u:%02u", t.hour, t.minute, t.second);
+				v = tmp;
+			} else if (keep) {
+				v = NULL;
+				for (const char *c = in; c <= e && o < max - 1; c++)
+					out[o++] = *c;
+			}
 			in = e + 1;
 		} else {
 			out[o++] = *in++;
+			continue;
 		}
+		if (v)
+			for (; *v && o < max - 1; v++)
+				out[o++] = *v;
 	}
 	out[o] = 0;
+}
+
+/* the next line of the batch file (CR LF cut); 0 at the end */
+static int batch_line(batch_t *b, char *out, size_t max)
+{
+	if (b->done || b->pos >= b->len)
+		return 0;
+	size_t n = 0;
+	while (b->pos < b->len && b->text[b->pos] != '\n') {
+		const char c = b->text[b->pos++];
+		if (c != '\r' && n < max - 1)
+			out[n++] = c;
+	}
+	if (b->pos < b->len)
+		b->pos++;
+	out[n] = 0;
+	return 1;
+}
+
+/* GOTO label: the line after ":label" (case-insensitive, first word); :EOF ends the batch */
+static int cmd_goto(const char *label)
+{
+	if (!s_batch)
+		return 0;   /* outside a batch file: ignored, as in DOS */
+	while (*label == ':')
+		label++;
+	int n = 0;
+	while (label[n] && label[n] != ' ' && label[n] != '\t')
+		n++;
+	if (!n) {
+		printf("Label not specified\n");
+		s_batch->done = 1;
+		return 1;
+	}
+	if (n == 3 && !strncasecmp(label, "EOF", 3)) {
+		s_batch->done = 1;
+		return 0;
+	}
+	char line[LINE * 2];
+	s_batch->pos = 0;
+	while (batch_line(s_batch, line, sizeof(line))) {
+		const char *l = line;
+		while (*l == ' ' || *l == '\t')
+			l++;
+		if (*l != ':')
+			continue;
+		l++;
+		int m = 0;
+		while (l[m] && l[m] != ' ' && l[m] != '\t')
+			m++;
+		if (m == n && !strncasecmp(l, label, n))
+			return 0;
+	}
+	printf("Label not found - %.*s\n", n, label);
+	s_batch->done = 1;
+	return 1;
 }
 
 static int run_batch(const char *path, int argc, char **argv)
@@ -1190,15 +1286,34 @@ static int run_batch(const char *path, int argc, char **argv)
 		printf("Batch nesting too deep\n");
 		return 1;
 	}
-	FILE *f = fopen(path, "r");
+	FILE *f = fopen(path, "rb");
 	if (!f) {
 		printf("Batch file missing\n");
 		return 1;
 	}
+	batch_t b = { .argc = argc, .argv = argv };
+	fseek(f, 0, SEEK_END);
+	long sz = ftell(f);
+	fseek(f, 0, SEEK_SET);
+	b.text = malloc(sz > 0 ? sz : 1);
+	if (!b.text) {
+		fclose(f);
+		printf("Insufficient memory\n");
+		return 1;
+	}
+	b.len = sz > 0 ? fread(b.text, 1, sz, f) : 0;
+	fclose(f);
+	for (size_t i = 0; i < b.len; i++)
+		if (b.text[i] == 0x1A) {   /* DOS end of file */
+			b.len = i;
+			break;
+		}
+
+	batch_t *const outer = s_batch;
+	s_batch = &b;
 	s_batch_depth++;
 	char raw[LINE * 2], line[LINE * 2];
-	while (!s_exit && fgets(raw, sizeof(raw), f)) {
-		raw[strcspn(raw, "\r\n")] = 0;
+	while (!s_exit && batch_line(&b, raw, sizeof(raw))) {
 		char *l = raw;
 		while (*l == ' ' || *l == '\t')
 			l++;
@@ -1209,21 +1324,248 @@ static int run_batch(const char *path, int argc, char **argv)
 			quiet = 1;
 			l++;
 		}
-		expand(l, line, sizeof(line), argc, argv);
+		expand(l, line, sizeof(line), argc, argv, 0);
 		if (s_echo && !quiet) {
 			char cwd[300];
 			API->dir_get(0, cwd, sizeof(cwd));
 			printf("%s>%s\n", cwd, line);
 		}
-		s_errorlevel = execute(line);
+		execute(line);
 		if (interrupted()) {
 			printf("Terminate batch job (Y/N)? Y\n");
 			break;
 		}
 	}
-	fclose(f);
 	s_batch_depth--;
+	s_batch = outer;
+	free(b.text);
 	return s_errorlevel;
+}
+
+/* ---------------- IF, FOR ---------------- */
+
+/* IF [NOT] ERRORLEVEL n | EXIST file | [/I] a==b  command */
+static int cmd_if(const char *rest)
+{
+	const char *p = rest;
+	int not = 0, nocase = 0, cond;
+	#define SKIP() while (*p == ' ' || *p == '\t') p++
+	#define WORD(w) (!strncasecmp(p, w, strlen(w)) && (p[strlen(w)] == ' ' || p[strlen(w)] == '\t'))
+	SKIP();
+	if (WORD("/I")) {
+		nocase = 1;
+		p += 2;
+		SKIP();
+	}
+	if (WORD("NOT")) {
+		not = 1;
+		p += 3;
+		SKIP();
+	}
+	if (WORD("/I")) {
+		nocase = 1;
+		p += 2;
+		SKIP();
+	}
+	if (WORD("ERRORLEVEL")) {
+		p += 10;
+		SKIP();
+		if (!isdigit((unsigned char)*p))
+			goto syntax;
+		cond = s_errorlevel >= atoi(p);
+		while (*p && *p != ' ' && *p != '\t')
+			p++;
+	} else if (WORD("EXIST")) {
+		p += 5;
+		SKIP();
+		char name[260];
+		int n = 0;
+		if (*p == '"') {
+			p++;
+			while (*p && *p != '"' && n < (int)sizeof(name) - 1)
+				name[n++] = *p++;
+			if (*p == '"')
+				p++;
+		} else {
+			while (*p && *p != ' ' && *p != '\t' && n < (int)sizeof(name) - 1)
+				name[n++] = *p++;
+		}
+		name[n] = 0;
+		if (!n)
+			goto syntax;
+		p4dos_stat_t st = { .size = sizeof(st) };
+		if (has_wild(name)) {
+			char full[300], dir[300], pat[128];
+			cond = 0;
+			if (API->path_full(name, full, sizeof(full)) == 0) {
+				split_path(full, dir, sizeof(dir), pat, sizeof(pat));
+				int h = API->d_open(dir);
+				if (h >= 0) {
+					p4dos_dirent_t e = { .size = sizeof(e) };
+					while (!cond && API->d_read(h, &e) > 0)
+						cond = wild_match(pat, e.name) && !(e.attr & P4DOS_ATTR_DIR);
+					API->d_close(h);
+				}
+			}
+		} else {
+			cond = API->f_stat(name, &st) == 0;
+		}
+	} else {
+		/* a==b: the strings as written, quotes included; a may be empty ("%1"=="") */
+		const char *eq = strstr(p, "==");
+		if (!eq)
+			goto syntax;
+		const char *a = p, *ae = eq;
+		while (ae > a && (ae[-1] == ' ' || ae[-1] == '\t'))
+			ae--;
+		const char *bp = eq + 2;
+		while (*bp == ' ' || *bp == '\t')
+			bp++;
+		const char *be = bp;
+		if (*be == '"') {
+			be++;
+			while (*be && *be != '"')
+				be++;
+			if (*be == '"')
+				be++;
+		} else {
+			while (*be && *be != ' ' && *be != '\t')
+				be++;
+		}
+		const size_t la = ae - a, lb = be - bp;
+		cond = la == lb && (nocase ? !strncasecmp(a, bp, la) : !strncmp(a, bp, la));
+		p = be;
+	}
+	SKIP();
+	if (!*p)
+		goto syntax;
+	if (cond != not) {
+		char cmd[LINE * 2 + 2];
+		snprintf(cmd, sizeof(cmd), "%s", p);
+		return execute(cmd);
+	}
+	return 0;
+syntax:
+	printf("Syntax error\n");
+	return 1;
+	#undef SKIP
+	#undef WORD
+}
+
+typedef struct {
+	const char *var, *cmd;
+	char prefix[260];
+} for_t;
+
+/* the command with every %V replaced by the item */
+static void for_run(const for_t *f, const char *item)
+{
+	char cmd[LINE * 2 + 2];
+	size_t o = 0;
+	const size_t vl = strlen(f->var);
+	for (const char *c = f->cmd; *c && o < sizeof(cmd) - 1;) {
+		if (!strncmp(c, f->var, vl)) {
+			for (const char *i = item; *i && o < sizeof(cmd) - 1; i++)
+				cmd[o++] = *i;
+			c += vl;
+		} else {
+			cmd[o++] = *c++;
+		}
+	}
+	cmd[o] = 0;
+	if (s_echo && s_batch) {
+		char cwd[300];
+		API->dir_get(0, cwd, sizeof(cwd));
+		printf("%s>%s\n", cwd, cmd);
+	}
+	execute(cmd);
+}
+
+static int for_one(const char *path, const char *name, void *ctx)
+{
+	(void)path;
+	const for_t *f = ctx;
+	char item[300];
+	snprintf(item, sizeof(item), "%s%s", f->prefix, name);
+	for_run(f, item);
+	return interrupted() ? -1 : 0;
+}
+
+/* FOR %V IN (set) DO command (%%V in a batch file); file names in the set may have wildcards */
+static int cmd_for(const char *rest)
+{
+	const char *p = rest;
+	while (*p == ' ' || *p == '\t')
+		p++;
+	char var[4];
+	if (p[0] != '%' || !p[1] || p[1] == ' ' || (p[2] != ' ' && p[2] != '\t'))
+		goto syntax;
+	snprintf(var, sizeof(var), "%%%c", p[1]);
+	p += 2;
+	while (*p == ' ' || *p == '\t')
+		p++;
+	if (strncasecmp(p, "IN", 2))
+		goto syntax;
+	p += 2;
+	while (*p == ' ' || *p == '\t')
+		p++;
+	if (*p != '(')
+		goto syntax;
+	const char *set = ++p;
+	const char *close = strchr(set, ')');
+	if (!close)
+		goto syntax;
+	p = close + 1;
+	while (*p == ' ' || *p == '\t')
+		p++;
+	if (strncasecmp(p, "DO", 2) || (p[2] != ' ' && p[2] != '\t'))
+		goto syntax;
+	p += 2;
+	while (*p == ' ' || *p == '\t')
+		p++;
+	if (!*p)
+		goto syntax;
+	for_t f = { .var = var, .cmd = p };
+	char item[260];
+	const char *s = set;
+	while (s < close) {
+		while (s < close && (*s == ' ' || *s == '\t' || *s == ',' || *s == ';'))
+			s++;
+		int n = 0;
+		if (s < close && *s == '"') {
+			item[n++] = *s++;
+			while (s < close && *s != '"' && n < (int)sizeof(item) - 2)
+				item[n++] = *s++;
+			if (s < close)
+				item[n++] = *s++;
+		} else {
+			while (s < close && *s != ' ' && *s != '\t' && *s != ',' && *s != ';' && n < (int)sizeof(item) - 1)
+				item[n++] = *s++;
+		}
+		item[n] = 0;
+		if (!n)
+			continue;
+		if (has_wild(item)) {
+			/* the matching files, with the directory as written */
+			const char *sl = NULL;
+			for (const char *c = item; *c; c++)
+				if (*c == '\\' || *c == '/' || *c == ':')
+					sl = c;
+			snprintf(f.prefix, sizeof(f.prefix), "%.*s", sl ? (int)(sl - item + 1) : 0, item);
+			if (for_each(item, for_one, &f, 0) < 0)
+				break;
+		} else {
+			for_run(&f, item);
+			if (interrupted())
+				break;
+		}
+		if (s_exit || (s_batch && s_batch->done))
+			break;
+	}
+	return 0;
+syntax:
+	printf("Syntax error\n");
+	return 1;
 }
 
 /* returns the command's exit status */
@@ -1327,6 +1669,24 @@ static int execute_cmd(char *line)
 	}
 	if (!strcasecmp(word, "SET"))
 		return cmd_set(rest);
+	if (!strcasecmp(word, "IF"))
+		return cmd_if(rest);
+	if (!strcasecmp(word, "FOR"))
+		return cmd_for(rest);
+	if (!strcasecmp(word, "GOTO"))
+		return cmd_goto(rest);
+	if (!strcasecmp(word, "CALL")) {
+		if (!*rest)
+			return 0;
+		char cmd[LINE * 2 + 2];
+		snprintf(cmd, sizeof(cmd), "%s", rest);
+		return execute(cmd);
+	}
+	if (!strcasecmp(word, "SHIFT")) {
+		if (s_batch)
+			s_batch->shift++;
+		return 0;
+	}
 	if (!strcasecmp(word, "PATH")) {
 		if (!*rest) {
 			const char *p = API->env_get("PATH");
@@ -1366,7 +1726,7 @@ static int execute_cmd(char *line)
 	if (!strcasecmp(c, "REN") || !strcasecmp(c, "RENAME")) return cmd_ren(argc, argv);
 	if (!strcasecmp(c, "TYPE")) return cmd_type(argc, argv);
 	if (!strcasecmp(c, "MORE")) return cmd_more(argc, argv);
-	if (!strcasecmp(c, "FIND")) return cmd_find(argc, argv);
+	if (!strcasecmp(c, "FIND")) return s_errorlevel = cmd_find(argc, argv);
 	if (!strcasecmp(c, "SORT")) return cmd_sort(argc, argv);
 	if (!strcasecmp(c, "CLS")) { API->con_clear(); return 0; }
 	if (!strcasecmp(c, "VER")) return cmd_ver();
@@ -1836,7 +2196,9 @@ int main(int argc, char **argv)
 		int n = API->con_readline(line, sizeof(line));
 		if (n <= 0)
 			continue;
-		s_errorlevel = execute(line);
+		char exp[LINE * 2];
+		expand(line, exp, sizeof(exp), 0, NULL, 1);
+		execute(exp);
 		printf("\n");
 	}
 	return 0;
