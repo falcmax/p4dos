@@ -1374,6 +1374,26 @@ extern "C" {
     #define WREADDIR(fs,d)   readdir(*(d))
     #define WREWINDDIR(fs,d) rewinddir(*(d))
 #endif /* NO_WOLFSSH_DIR */
+#ifdef WOLFSSH_P4DOS
+    /* P4DOS: "/" is a virtual directory listing the drives (ssh_server.c) */
+    int p4_sftp_stat(const char*, struct stat*);
+    int p4_sftp_opendir(DIR**, const char*);
+    struct dirent* p4_sftp_readdir(DIR**);
+    int p4_sftp_closedir(DIR**);
+    void p4_sftp_rewinddir(DIR**);
+    #undef WSTAT
+    #undef WLSTAT
+    #undef WOPENDIR
+    #undef WREADDIR
+    #undef WCLOSEDIR
+    #undef WREWINDDIR
+    #define WSTAT(fs,p,b)       p4_sftp_stat((p),(b))
+    #define WLSTAT(fs,p,b)      p4_sftp_stat((p),(b))
+    #define WOPENDIR(fs,h,c,d)  p4_sftp_opendir((c),(d))
+    #define WREADDIR(fs,d)      p4_sftp_readdir((d))
+    #define WCLOSEDIR(fs,d)     p4_sftp_closedir((d))
+    #define WREWINDDIR(fs,d)    p4_sftp_rewinddir((d))
+#endif
 #endif
 #endif /* WOLFSSH_SFTP or WOLFSSH_SCP */
 

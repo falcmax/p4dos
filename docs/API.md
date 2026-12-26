@@ -1,0 +1,278 @@
+# P4-DOS API (versione 4)
+
+Riferimento per chi scrive programmi P4-DOS. L'unico header è `sdk/include/p4dos.h`; il BIOS
+passa al programma il puntatore alla tabella, che il crt0 dell'SDK mette in `p4dos_api`.
+Il BIOS è descritto in [BIOS.md](BIOS.md), la shell in [OS.md](OS.md).
+
+| Versione | Novità |
+|---|---|
+| 1 | console, file, cartelle, dischi, memoria, tempo, programmi, ambiente, tastiera |
+| 2 | `net_info`, `con_mode` |
+| 3 | grafica, immagini, suono |
+| 4 | `f_redirect` (canali standard, redirezione e pipe della shell) |
+
+## Regole dell'ABI
+
+- La tabella cresce solo in fondo: nessuna voce viene spostata, tolta o cambiata.
+- Le strutture che passano il confine iniziano con `uint32_t size` (da impostare a
+  `sizeof(...)`) e crescono solo in fondo.
+- Errori: valori negativi di errno (`-P4DOS_ENOENT`, ...); successo: >= 0. `strerror(-r)` dà il
+  testo.
+- La nota del programma (`.note.p4dos`) dice la versione minima che gli serve: il loader rifiuta
+  di avviarlo su un BIOS più vecchio (*Program needs API version ...*). La nota del crt0 e quella
+  di `P4DOS_PROGRAM` usano `P4DOS_API_VERSION`, cioè la versione dell'SDK con cui il programma è
+  compilato: un programma compilato con l'SDK 4 vuole un BIOS con API 4 o successiva.
+  `p4dos_api->version` dice la versione del BIOS su cui gira.
+
+## Il primo programma
+
+```c
+#include <stdio.h>
+#include "p4dos.h"
+
+int main(int argc, char **argv)
+{
+	printf("Ciao da %s\n", argv[0]);
+	p4dos_api->con_setattr(P4DOS_ATTR(P4DOS_YELLOW, P4DOS_BLUE));
+	printf("premi un tasto\n");
+	p4dos_api->con_getkey();
+	return 0;
+}
+```
+
+La newlib (nano) è collegata staticamente: `printf`, `fopen`, `malloc`, `time` ecc. passano per
+le API (`sdk/crt/syscalls.c`). `malloc` usa `mem_alloc` (PSRAM). Lo stack è 32 KB; per cambiarlo:
+
+```c
+P4DOS_PROGRAM(256 * 1024, 0);   /* una volta in un sorgente */
+```
+
+## Compilare un programma
+
+```
+PY=C:/Users/max_s/.espressif/python_env/idf6.1_py3.13_env/Scripts/python.exe
+$PY -I sdk/tools/p4cc.py -o build/HELLO.ELF programs/hello/hello.c
+```
+
+Opzioni di `p4cc.py`: più sorgenti, `-I dir`, `-D NOME=1`, `-O livello` (default `s`), `-l lib`,
+`-v`. Usa il compilatore RISC-V di ESP-IDF (`rv32imafc`, `ilp32f`), collega all'indirizzo 0 con
+`--emit-relocs` e lo script `sdk/ld/p4dos.ld`.
+
+Ingresso: il loader chiama `_start(api, argc, argv)` del crt0, che chiama `main()`; il valore di
+ritorno (o `exit()`) è il codice di uscita, restituito a chi l'ha lanciato con `exec`. `argv[0]` è il
+percorso completo del programma.
+
+## Console
+
+| Funzione | Descrizione |
+|---|---|
+| `con_write(s, len)` | scrive testo CP437; gestisce `\n \r \b \t \a`. Va sempre allo schermo, anche con l'uscita rediretta |
+| `con_getkey()` | attende un tasto: carattere CP437 o 0x100 + scan code (`P4DOS_KEY_*`) |
+| `con_kbhit()` | 1 se c'è un tasto in attesa |
+| `con_clear()` | pulisce lo schermo con l'attributo corrente |
+| `con_gotoxy(x, y)`, `con_getxy(&x, &y)` | posizione del cursore (da 0) |
+| `con_setattr(a)`, `con_getattr()` | colori: `P4DOS_ATTR(fg, bg)`, 16 colori CGA |
+| `con_size(&cols, &rows)` | dimensioni del modo testo |
+| `con_cursor(visible)` | mostra o nasconde il cursore |
+| `con_readline(buf, max)` | editor di riga; restituisce la lunghezza, -1 con Ctrl+C |
+| `con_mode(mode)` (API 2) | `P4DOS_MODE_80x25`, `_160x45`, `_160x60`, `_160x80`; -1 chiede soltanto |
+
+Tasti principali: `P4DOS_KEY_F1`-`F12`, `UP`, `DOWN`, `LEFT`, `RIGHT`, `HOME`, `END`, `PGUP`, `PGDN`,
+`INS`, `DEL`, `ESC`, `ENTER`, `BACKSPACE`, `TAB`.
+
+## File
+
+Gli handle 0, 1 e 2 sono stdin, stdout e stderr; i file aperti hanno handle >= 3.
+
+| Funzione | Descrizione |
+|---|---|
+| `f_open(path, flags)` | `P4DOS_O_RDONLY/WRONLY/RDWR`, `APPEND`, `CREAT`, `TRUNC`, `EXCL`; restituisce l'handle |
+| `f_close(fd)` | |
+| `f_read(fd, buf, n)`, `f_write(fd, buf, n)` | byte letti o scritti; 0 a fine file |
+| `f_lseek(fd, off, whence)` | `P4DOS_SEEK_SET/CUR/END`; `-ESPIPE` sulla console e NUL |
+| `f_stat(path, &st)`, `f_fstat(fd, &st)` | `p4dos_stat_t`: attributi, dimensione, data (ora locale, secondi dal 1970) |
+| `f_unlink`, `f_rename`, `f_mkdir`, `f_rmdir` | |
+| `f_sync(fd)` | scrive su disco i dati in sospeso |
+| `f_redirect(std, fd)` (API 4) | vedi sotto |
+
+Attributi: `P4DOS_ATTR_RDONLY`, `HIDDEN`, `SYSTEM`, `DIR`, `ARCHIVE`, e `DEVICE` per un canale
+standard che è la console o NUL.
+
+### Canali standard (API 4)
+
+Ogni processo ha i suoi canali 0, 1 e 2, ereditati da chi lo lancia al momento di `exec`.
+`f_redirect(std, fd)` manda il canale `std` a un file aperto (fd >= 3), a `P4DOS_STD_CON` (la
+console) o a `P4DOS_STD_NUL` (le scritture spariscono, le letture danno fine file), e restituisce
+l'impostazione precedente. `P4DOS_STD_QUERY` chiede soltanto. Il file resta del processo che
+l'ha aperto: va chiuso dopo aver rimesso il canale com'era.
+
+```c
+int fd = p4dos_api->f_open("LOG.TXT", P4DOS_O_WRONLY | P4DOS_O_CREAT | P4DOS_O_TRUNC);
+fflush(stdout);
+int old = p4dos_api->f_redirect(1, fd);
+p4dos_api->exec("C:\\P4DOS\\BIN\\HELLO.ELF", 1, (char *[]){ "HELLO", NULL });
+p4dos_api->f_redirect(1, old);
+p4dos_api->f_close(fd);
+```
+
+Con la newlib, `isatty(1)` è 0 quando stdout è rediretto. Per una pausa o un prompt che devono
+vedersi sullo schermo anche con l'uscita rediretta si usa `con_write`.
+
+## Cartelle, dischi, percorsi
+
+| Funzione | Descrizione |
+|---|---|
+| `d_open(path)`, `d_read(dh, &e)`, `d_close(dh)` | elenco di una cartella; `d_read` dà 1 per voce, 0 alla fine (`p4dos_dirent_t`) |
+| `drv_get()`, `drv_set(letter)` | disco corrente (`'C'`, `'D'`) |
+| `drv_info(letter, &info)` | presente, spazio totale e libero, etichetta, tipo FAT |
+| `dir_get(letter, buf, max)` | cartella corrente del disco (0 = disco corrente), per esempio `C:\DIR` |
+| `dir_set(path)` | cambia cartella (ed eventualmente disco) |
+| `path_full(path, buf, max)` | percorso completo canonico `C:\A\B.TXT` |
+
+`opendir` della libc non c'è: usare `d_open`.
+
+## Memoria
+
+| Funzione | Descrizione |
+|---|---|
+| `mem_alloc(size)`, `mem_free(p)`, `mem_realloc(p, size)` | PSRAM, liberata da sola quando il programma termina |
+| `mem_info(&info)` | RAM interna e PSRAM: libera, totale, blocco più grande |
+
+## Tempo
+
+| Funzione | Descrizione |
+|---|---|
+| `time_ms()`, `time_us()` | dall'avvio |
+| `delay_ms(ms)` | attende senza occupare la CPU |
+| `time_get(&t)`, `time_set(&t)` | data e ora locali (`p4dos_time_t`, `weekday` 0 = domenica) |
+
+## Programmi e sistema
+
+| Funzione | Descrizione |
+|---|---|
+| `exec(path, argc, argv)` | esegue un `.ELF` e attende la fine; restituisce il codice di uscita (255 crash, 254 Ctrl+Break) o un errore |
+| `exit(code)` | termina il programma |
+| `env_get(name)`, `env_set(name, value)` | ambiente (`value` NULL toglie la variabile) |
+| `env_list(i, buf, max)` | la voce i come `NOME=valore`; 0 oltre la fine |
+| `reboot()` | riavvia |
+| `sysinfo(&si)` | versione API e BIOS, scheda, MHz, core, revisione del chip, disco di avvio |
+| `strerror(err)` | testo di un errore (err > 0) |
+| `kbd_layout(name)`, `kbd_layout_name()` | layout della tastiera `UK`, `IT`, `US` |
+| `net_info(&ni)` (API 2) | stato della rete: flag `P4DOS_NET_ENABLED/LINK/IP/SSH/TIME`, velocità, IP, maschera, gateway, MAC |
+
+## Grafica (API 3)
+
+Il programma disegna in *surface* (immagini in memoria) e ne mostra una, quella dello schermo,
+con `gfx_present`: la PPA la scala all'uscita HDMI 1280×720.
+
+`p4dos_surface_t`: `w`, `h`, `stride` (byte per riga), `format`, `pixels` (scrivibili),
+`palette` (I8: 256 colori `0x00RRGGBB`), rettangolo di clip `clip_x/y/w/h`.
+
+| Formato | Pixel |
+|---|---|
+| `P4DOS_PIX_I8` | 1 byte, indice nella palette |
+| `P4DOS_PIX_RGB565` | `uint16_t` |
+| `P4DOS_PIX_RGB888` | 3 byte: blu, verde, rosso (il formato del display) |
+| `P4DOS_PIX_ARGB8888` | `uint32_t 0xAARRGGBB`, alpha 255 = opaco |
+
+I colori si scrivono `P4DOS_RGB(r, g, b)` o `P4DOS_RGBA(r, g, b, a)`; sulle surface I8 sono indici.
+
+| Funzione | Descrizione |
+|---|---|
+| `gfx_open(w, h, format, flags)` | modo grafico con una surface schermo w×h (0, 0 = 1280×720); NULL se non si può |
+| `gfx_close()` | torna al testo (anche all'uscita del programma) |
+| `gfx_present()` | mostra lo schermo dal prossimo vertical blank; restituisce il numero del frame |
+| `gfx_vsync()` | attende il prossimo vertical blank |
+| `gfx_new(w, h, format)`, `gfx_free(s)` | surface fuori schermo, azzerata |
+| `gfx_fill`, `gfx_pixel`, `gfx_getpixel` | riempimento (PPA per i blocchi grandi) e singoli pixel |
+| `gfx_line`, `gfx_rect`, `gfx_circle(…, filled)` | primitive |
+| `gfx_text(s, x, y, text, fg, bg, font)` | testo CP437; `P4DOS_FONT_8x8/8x12/8x16`, `P4DOS_TEXT_SCALE(n)`, `P4DOS_TEXT_BG`; restituisce la larghezza |
+| `gfx_blit(dst, dx, dy, src, sx, sy, w, h, flags, key)` | copia con conversione: `P4DOS_BLIT_KEY` (trasparenza), `FLIPX`, `FLIPY`, `ALPHA` |
+| `gfx_stretch(dst, dx, dy, dw, dh, src, sx, sy, sw, sh, flags)` | scala in hardware da 1/16 a 255 volte, `ROT90/180/270`, `FLIPX/Y`; non su I8 |
+| `gfx_blend(dst, dx, dy, src, sx, sy, w, h, alpha)` | alpha blending in hardware di una sorgente ARGB8888 |
+
+Flag di `gfx_open`:
+
+| Flag | Effetto |
+|---|---|
+| (nessuno) | pixel quadrati, bande nere |
+| `P4DOS_GFX_STRETCH` | riempie tutto lo schermo |
+| `P4DOS_GFX_INTEGER` | solo fattori interi: pixel netti, bordi più larghi |
+| `P4DOS_GFX_ROT90/180/270` | immagine ruotata (90 = antiorario) |
+| `P4DOS_GFX_DIRECT` | solo 1280×720 RGB888: si disegna nella memoria video. Dopo `gfx_present` `pixels` punta a un altro buffer con un frame vecchio: ridisegnare tutto |
+
+```c
+p4dos_surface_t *scr = p4dos_api->gfx_open(320, 240, P4DOS_PIX_RGB565, 0);
+for (int f = 0; !p4dos_api->con_kbhit(); f++) {
+	p4dos_api->gfx_fill(scr, 0, 0, 320, 240, P4DOS_RGB(0, 0, 64));
+	p4dos_api->gfx_circle(scr, f % 320, 120, 20, P4DOS_RGB(255, 255, 0), 1);
+	p4dos_api->gfx_present();
+}
+p4dos_api->gfx_close();
+```
+
+La PPA scala a passi di 1/16: il blocco scalato viene centrato nel rettangolo chiesto.
+
+## Immagini (API 3)
+
+| Funzione | Descrizione |
+|---|---|
+| `img_load(path, format)` | JPEG (baseline, hardware), PNG (tutti i tipi), BMP in una nuova surface; format 0 = RGB888, o ARGB8888 per un PNG trasparente |
+| `img_decode(data, size, format, into)` | lo stesso da memoria; con `into` decodifica in una surface esistente delle stesse dimensioni e formato |
+| `img_save(s, path, quality)` | `.JPG` (qualità 1-100, encoder hardware) o `.BMP` |
+| `img_error()` | errore dell'ultimo `img_load`/`img_decode` |
+
+Le dimensioni di un JPEG decodificato sono arrotondate al blocco (8 o 16 pixel). Niente JPEG
+progressivi né GIF; l'immagine deve stare in PSRAM.
+
+## Suono (API 3)
+
+Mixer a 44100 Hz stereo sull'ES8311 (jack). `p4dos_sound_t`: `data` (campioni interlacciati),
+`frames`, `rate`, `channels` (1 o 2), `bits` (8 senza segno o 16 con segno), `loop_start`.
+
+| Funzione | Descrizione |
+|---|---|
+| `snd_load(path)`, `snd_free(snd)` | WAV (PCM 8/16/24/32 bit, float), MP3, OGG decodificati in memoria |
+| `snd_play(snd, volume, pan, flags)` | suona su una voce libera (32 in tutto): volume 0-100, pan -100..100, `P4DOS_SND_LOOP`; restituisce la voce. I campioni devono restare in memoria |
+| `snd_voice(v, volume, pan, rate)` | cambia una voce (-1 = lascia com'è; `rate` cambia l'intonazione); 1 se suona ancora |
+| `snd_stop(v)` | ferma una voce, -1 tutte quelle del programma |
+| `snd_stream_open(rate, channels)` | uno stream da riempire (fino a 4) |
+| `snd_stream_write(st, frames, count, wait)` | accoda frame a 16 bit; con `wait` attende che ci stiano tutti; restituisce i frame presi |
+| `snd_stream_close(st)` | |
+| `snd_music(path, flags)` | musica in sottofondo letta da disco; NULL la ferma; `P4DOS_SND_STATUS` chiede se suona |
+| `snd_tone(freq, ms, volume)` | onda quadra stile PC speaker; freq 0 la ferma |
+| `snd_volume(v)` | volume generale 0-100; -1 chiede |
+
+La musica avviata da un programma finisce con il programma; quella della shell continua.
+
+## Errori
+
+| Codice | Nome | | Codice | Nome |
+|---|---|---|---|---|
+| 2 | ENOENT | | 20 | ENOTDIR |
+| 5 | EIO | | 21 | EISDIR |
+| 7 | E2BIG | | 22 | EINVAL |
+| 8 | ENOEXEC | | 24 | EMFILE |
+| 9 | EBADF | | 28 | ENOSPC |
+| 12 | ENOMEM | | 29 | ESPIPE |
+| 13 | EACCES | | 30 | EROFS |
+| 16 | EBUSY | | 88 | ENOSYS |
+| 17 | EEXIST | | 90 | ENOTEMPTY |
+| 18 | EXDEV | | 91 | ENAMETOOLONG |
+| 19 | ENODEV | | | |
+
+## Limiti
+
+- I programmi girano in modalità macchina: una scrittura errata nella RAM del BIOS non viene
+  intercettata.
+- newlib-nano: `printf` senza `%lld`/`%llu`.
+- Un solo programma in primo piano alla volta (le chiamate `exec` annidate sono permesse).
+
+## Esempi nel repository
+
+| Programma | Mostra |
+|---|---|
+| `programs/hello` | console, file, memoria |
+| `programs/gfxdemo` | grafica, PPA, modo diretto, suono |
+| `programs/view` | caricamento di immagini, visualizzatore |
+| `programs/crash` | la protezione dei programmi |

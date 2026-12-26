@@ -12,6 +12,8 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <ctype.h>
+#include <stdlib.h>
+#include <dirent.h>
 #include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -52,8 +54,9 @@ int fchmod(int fd, mode_t mode) { return 0; }
 /* --------------------------------------------------------------- paths */
 
 /* Map a client path onto the BIOS mount points: "/C/x" and "/D/x" are the drives (VFS
- * "/C", "/D"), "C:/x" or "c:\\x" too, and a path without a drive is on C: ("/" is C:'s
- * root, so a folder named C or D at the root of the SD card is not reachable by name).
+ * "/C", "/D"), "C:/x" or "c:\\x" too, and any other path without a drive is on C: (so a
+ * folder named C or D at the root of the SD card is not reachable by name). "/" alone stays
+ * "/": a virtual directory listing the drives (p4_sftp_opendir below).
  * Idempotent. Called by wolfSSH_RealPath() (patched in src/ssh.c), so it covers SFTP. */
 void p4_ssh_map_path(char *path, unsigned size)
 {
@@ -67,7 +70,7 @@ void p4_ssh_map_path(char *path, unsigned size)
 			p = s;
 	while (*p == '/' || *p == '\\')
 		p++;
-	char drv = 'C';
+	char drv = 0;
 	if (isalpha((unsigned char)p[0]) && p[1] == ':') {
 		drv = toupper((unsigned char)p[0]);
 		p += 2;
@@ -78,7 +81,12 @@ void p4_ssh_map_path(char *path, unsigned size)
 	}
 	while (*p == '/' || *p == '\\')
 		p++;
-	snprintf(tmp, sizeof(tmp), "/%c%s%s", drv, *p ? "/" : "", p);
+	if (!drv && !*p) {
+		if (size > 1)
+			strcpy(path, "/");
+		return;
+	}
+	snprintf(tmp, sizeof(tmp), "/%c%s%s", drv ? drv : 'C', *p ? "/" : "", p);
 	for (char *q = tmp; *q; q++)
 		if (*q == '\\')
 			*q = '/';
@@ -102,6 +110,89 @@ static void make_path(char *out, size_t size, const char *dir, const char *name)
 	else
 		snprintf(out, size, "%s/%s", dir, name);
 	p4_ssh_map_path(out, size);
+	if (!strcmp(out, "/"))            /* SCP into the drive list: C: */
+		snprintf(out, size, "%s", DEFAULT_DIR);
+}
+
+/* ------------------------------------------------ "/": the drive list (SFTP) */
+
+/* wolfSSH's directory and stat calls (port.h, WOLFSSH_P4DOS) */
+#define ROOT_MAGIC 0x50345254u
+struct p4_root {
+	uint32_t magic;               /* a real DIR starts with a small VFS index: never this */
+	int idx;
+	struct dirent ent;
+};
+
+static int drive_mounted(char d)
+{
+	const char r[3] = { '/', d, 0 };
+	DIR *x = opendir(r);
+	if (!x)
+		return 0;
+	closedir(x);
+	return 1;
+}
+
+int p4_sftp_stat(const char *path, struct stat *st)
+{
+	/* "/" and a drive's root ("/C") have no directory entry to stat */
+	if (!strcmp(path, "/") || (path[0] == '/' && (path[1] == 'C' || path[1] == 'D') && !path[2] &&
+	                           drive_mounted(path[1]))) {
+		memset(st, 0, sizeof(*st));
+		st->st_mode = S_IFDIR | 0777;
+		return 0;
+	}
+	return stat(path, st);
+}
+
+int p4_sftp_opendir(DIR **out, const char *path)
+{
+	if (!strcmp(path, "/")) {
+		struct p4_root *r = calloc(1, sizeof(*r));
+		if (!r)
+			return -1;
+		r->magic = ROOT_MAGIC;
+		*out = (DIR *)r;
+		return 0;
+	}
+	*out = opendir(path);
+	return *out == NULL;
+}
+
+struct dirent *p4_sftp_readdir(DIR **d)
+{
+	struct p4_root *r = (struct p4_root *)*d;
+	if (r->magic != ROOT_MAGIC)
+		return readdir(*d);
+	while (r->idx < 2) {
+		const char c = "CD"[r->idx++];
+		if (drive_mounted(c)) {
+			r->ent.d_name[0] = c;
+			r->ent.d_name[1] = 0;
+			r->ent.d_type = DT_DIR;
+			return &r->ent;
+		}
+	}
+	return NULL;
+}
+
+int p4_sftp_closedir(DIR **d)
+{
+	struct p4_root *r = (struct p4_root *)*d;
+	if (r->magic != ROOT_MAGIC)
+		return closedir(*d);
+	free(r);
+	return 0;
+}
+
+void p4_sftp_rewinddir(DIR **d)
+{
+	struct p4_root *r = (struct p4_root *)*d;
+	if (r->magic != ROOT_MAGIC)
+		rewinddir(*d);
+	else
+		r->idx = 0;
 }
 
 /* ------------------------------------------------------- SD writes */

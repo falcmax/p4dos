@@ -10,6 +10,10 @@ Sistema operativo stile MS-DOS per l'Olimex ESP32-P4-PC (ESP-IDF 6.1.1).
 
 Al reset il BIOS cerca `\P4DOS\KERNEL.ELF` su C:, poi su D:. ESC durante il POST apre il monitor del BIOS.
 
+Documentazione: [BIOS](docs/BIOS.md) (avvio, SETUP, monitor, hardware, rete), [API](docs/API.md)
+(riferimento per scrivere programmi) e [sistema operativo](docs/OS.md) (comandi, batch,
+CONFIG.SYS, redirezione).
+
 ## Struttura su disco
 
 ```
@@ -190,4 +194,4 @@ In alternativa si copiano i file sulla SD o sulla chiavetta dal PC.
 - grafica: la PPA scala a passi di 1/16 (il blocco scalato viene centrato nel rettangolo
   chiesto); JPEG solo baseline (non progressivi); niente GIF; un'immagine deve stare in PSRAM
   (circa 24 MB liberi: una foto da 12 MP non ci sta);
-- `ls /` in SFTP mostra C:, non l'elenco dei dischi.
+- SFTP: `ls -l` mostra solo i nomi (wolfSSH senza data e permessi).

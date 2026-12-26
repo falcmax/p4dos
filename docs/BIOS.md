@@ -1,0 +1,213 @@
+# P4-DOS BIOS
+
+Il BIOS è il firmware in flash dell'Olimex ESP32-P4-PC (`bios/`, progetto ESP-IDF 6.1.1). Avvia
+la scheda, gestisce l'hardware e offre ai programmi la tabella delle API (vedi [API.md](API.md)).
+Il sistema operativo vero e proprio, l'interprete dei comandi, sta su disco (vedi [OS.md](OS.md)).
+
+Versione: BIOS 0.3, API 4.
+
+## Hardware gestito
+
+| Periferica | Uso |
+|---|---|
+| ESP32-P4, 2 core a 360 MHz, 32 MB PSRAM | il BIOS sul core 0, i programmi sul core 1 |
+| Flash 16 MB | NVS (0x9000, 24 KB) e BIOS (`factory`, 4 MB) |
+| HDMI 1280×720 (DSI → bridge) | console testo CP437 e grafica, tre frame buffer |
+| USB-C seriale (COM7, 115200) | console speculare (colori ANSI, UTF-8) e tastiera |
+| USB host (TinyUSB, anche dietro hub) | tastiera HID e chiavetta (D:) |
+| microSD (SDMMC) | disco C: |
+| Ethernet (PHY IP101) | DHCP, NTP, server SSH/SFTP/SCP |
+| ES8311 (jack 3,5 mm) | suono a 44100 Hz stereo |
+| JPEG codec, PPA | decodifica/codifica JPEG, scala, rotazione e blend in hardware |
+
+## Avvio (POST)
+
+`app_main` (`bios/main/main.c`) segue questo ordine:
+
+1. NVS e impostazioni del SETUP (`setup_load`).
+2. Console HDMI nel modo testo scelto, banner, test della memoria (saltato con Quick Boot).
+3. File system DOS, grafica, immagini, suono, loader.
+4. Dischi: C: (microSD) montata una volta; D: (chiavetta) collegabile a caldo.
+5. Tastiera USB, impostazioni della tastiera, rete.
+6. Riepilogo (video, suono, tastiera, rete, dischi), eventuale attesa della chiavetta USB.
+7. Attesa dei tasti di avvio:
+
+| Tasto | Effetto |
+|---|---|
+| CANC o F2 | SETUP del BIOS |
+| ESC | monitor del BIOS |
+| F5 | salta CONFIG.SYS e AUTOEXEC.BAT (`P4BOOT=CLEAN`) |
+| F8 | chiede conferma per ogni riga di CONFIG.SYS (`P4BOOT=STEP`) |
+
+8. Cerca `\P4DOS\KERNEL.ELF` sui dischi nell'ordine del SETUP (C D, D C, solo C, solo D),
+   imposta `COMSPEC` e lo esegue come primo programma. Senza sistema: *Non-System disk or disk
+   error* (un tasto riprova, ESC apre il monitor). Quando la shell termina, un tasto riavvia.
+
+Ctrl+Alt+Canc sulla tastiera USB riavvia la scheda in ogni momento.
+
+## SETUP
+
+Si apre con CANC/F2 al POST o con `SETUP` dal monitor; si disegna sempre a 80×25.
+
+| Pagina | Contenuto |
+|---|---|
+| Main | data, ora, fuso orario (con ora legale), modo testo di avvio, informazioni sul sistema |
+| Boot | ordine dei dischi, attesa dei tasti, attesa della chiavetta USB, Quick Boot, file di avvio |
+| Keyboard | layout (UK, IT, US), Num Lock all'avvio, ritardo e velocità di ripetizione |
+| Network | Ethernet, ora da internet, server SSH, password SSH, stato del collegamento |
+| Exit | salva ed esci, esci senza salvare, valori predefiniti |
+
+Tasti: frecce, Tab, Invio, +/-, F1 aiuto, F9 valori predefiniti, F10 salva ed esci (riavvia),
+Esc esci senza salvare. Le impostazioni stanno nella NVS (namespace `bios`, chiave `setup`).
+
+## Monitor
+
+Una riga di comando minima in flash, utile senza un sistema su disco. Si apre con ESC al POST o
+dal messaggio *Non-System disk*.
+
+| Comando | Effetto |
+|---|---|
+| `BOOT` | avvia il sistema dal disco |
+| `RUN file.elf` | esegue un programma |
+| `DIR [path]` | elenca una cartella |
+| `CD path`, `C:`, `D:` | cambia cartella o disco |
+| `DEL file` | cancella un file |
+| `RECV path size` | riceve un file in base64 dalla seriale (usato da `tools/p4upload.py`) |
+| `KEYB UK\|IT\|US` | layout della tastiera |
+| `SETUP` | SETUP del BIOS |
+| `KBDINFO` | statistiche della tastiera e dell'USB |
+| `REBOOT` | riavvia |
+
+`tools/p4upload.py` resetta la scheda, entra nel monitor, invia i file e ne verifica il CRC:
+
+```
+$PY -I tools/p4upload.py COM7 build/KERNEL.ELF 'C:\P4DOS\KERNEL.ELF' --boot
+```
+
+## Console
+
+`bios/main/console.c`. Testo in code page 437 su HDMI e, in parallelo, sulla seriale con colori
+ANSI e conversione in UTF-8. I tasti arrivano in un'unica coda dalla tastiera USB e dalla
+seriale (le sequenze ANSI e l'UTF-8 sono tradotti nei codici P4-DOS).
+
+| Modo | Celle | Font |
+|---|---|---|
+| 0: 80×25 | 16×28 | VGA 8x16 ingrandito (predefinito) |
+| 1: 160×45 | 8×16 | VGA 8x16 |
+| 2: 160×60 | 8×12 | 8x12 ricavato dal VGA 8x16 |
+| 3: 160×80 | 8×9 | 8x8 ricavato dal VGA 8x16, una riga vuota tra le righe |
+
+Il carattere `\a` suona un beep (880 Hz). **Stamp** (o Ctrl+] dalla seriale) salva lo schermo,
+testo o grafica, in `C:\SCREEN\SHOTnnnn.JPG`.
+
+## Tastiera
+
+`bios/main/kbd.c` e `usb_hid.c`. Tastiere USB full e low speed anche dietro un hub (TinyUSB, lo
+stesso host della chiavetta). Layout UK, IT e US; Caps, Num e Scroll Lock con i LED; ripetizione
+regolabile. Codici restituiti: caratteri CP437 da 0x01 a 0xFF oppure 0x100 + scan code PC (frecce,
+F1-F12, ...).
+
+Tasti speciali: Ctrl+Alt+Canc riavvia; **Ctrl+Break** ferma il programma in primo piano (dalla
+seriale: Ctrl+C tre volte entro un secondo); Stamp salva lo schermo.
+
+## Dischi e file
+
+`bios/main/disk.c` e `dosfs.c`. C: è la microSD, D: la chiavetta USB (montaggio automatico quando
+la si inserisce). FAT12, FAT16 e FAT32 (niente exFAT), nomi lunghi, maiuscole e minuscole non
+distinte. Ogni disco ha la sua cartella corrente, come in DOS.
+
+- Percorsi DOS (`C:\DIR\FILE.TXT`, `\DIR`, `..\X`), accettato anche `/`.
+- Fino a 64 file e 16 cartelle aperti in tutto; ogni handle appartiene al processo che l'ha
+  aperto e viene chiuso quando il processo termina.
+- Gli handle 0, 1 e 2 di ogni processo sono la console, un file o NUL (redirezione, API 4).
+- Le date dei file sono in ora locale secondo il fuso del SETUP.
+
+## Programmi e processi
+
+`bios/main/loader.c`. Un programma è un ELF32 RISC-V collegato all'indirizzo 0 con le
+rilocazioni conservate e una sezione `.note.p4dos` (versione API minima, stack, flag).
+
+1. Il loader copia i segmenti in PSRAM, applica le rilocazioni assolute (R_RISCV_32, HI20,
+   LO12_I, LO12_S), scrive l'immagine in memoria e invalida le cache.
+2. Crea un task sul core 1 con lo stack richiesto: 32 KB se non indicato, da 8 KB a 4 MB;
+   fino a 32 KB in RAM interna se c'è posto, altrimenti in PSRAM.
+3. Chi lancia il programma resta fermo finché questo non termina (modello DOS: un programma in
+   primo piano, chiamate annidate permesse). Il figlio eredita i canali 0-2 di chi lo lancia.
+4. All'uscita il BIOS libera memoria, file e cartelle rimasti aperti, chiude il modo grafico e
+   ferma suoni e musica del programma.
+
+### Protezione
+
+| Evento | Risultato |
+|---|---|
+| eccezione nel codice del programma (puntatore errato, istruzione illegale, salto fuori dal codice) | messaggio con il punto (`crash.ELF+0x2b6`), codice di uscita 255 |
+| stack overflow | intercettato dalla guardia hardware dello stack, codice 255 |
+| Ctrl+Break / tre Ctrl+C | `^Break - X stopped`, codice 254 (rifiutato se il programma è dentro una chiamata al BIOS) |
+
+Non protetto: una scrittura errata in RAM valida del BIOS, un errore dentro una chiamata al
+BIOS (riavvia la scheda). La shell non si può fermare.
+
+## Grafica, immagini, suono
+
+- **Grafica** (`gfx.c`): surface in PSRAM allineate a 128 byte; lo schermo del programma viene
+  scalato a 1280×720 dalla PPA in uno dei tre frame buffer e mostrato dal vertical blank
+  successivo (niente tearing, al massimo 60 fps). Il modo `DIRECT` disegna nella memoria video.
+- **Immagini** (`img.c`): JPEG baseline con il decoder hardware, PNG con l'inflate della ROM del
+  chip, BMP; salvataggio in JPEG (encoder hardware) o BMP.
+- **Suono** (`snd.c`, `snd_dec.c`): un task mixer a 44100 Hz stereo con 32 voci, 4 stream dei
+  programmi, uno stream di musica in sottofondo letta da disco e un tono tipo PC speaker.
+  Decodifica WAV, MP3 (minimp3) e Ogg Vorbis (stb_vorbis).
+
+## Rete
+
+`bios/main/net.c` e il componente `wolfssh_server`. Ethernet con DHCP; con la rete l'orologio
+si regola da `pool.ntp.org` all'avvio e poi ogni ora (l'orologio conta in UTC, il fuso del
+SETUP dà l'ora locale).
+
+Server SSH (wolfSSH, solo SFTP e SCP; niente shell): utente `p4dos`, password `p4dos` di
+default (si cambia nel SETUP). La chiave dell'host e la password stanno nella NVS.
+
+- I dischi sono `/C` e `/D` (anche `C:/...` e `D:\...`). `/` è una cartella virtuale che elenca
+  i dischi presenti; un percorso senza disco (`/P4DOS/BIN`) è su C:. La sessione SFTP parte da
+  `/C`.
+- Velocità: circa 1 MB/s verso la SD, 1,4 MB/s in scrittura e 1,6 MB/s in lettura sulla chiavetta.
+- `ls -l` mostra solo i nomi.
+
+```
+scp HELLO.ELF p4dos@192.168.1.113:/C/P4DOS/BIN/
+sftp p4dos@192.168.1.113
+```
+
+## Variabili d'ambiente impostate dal BIOS
+
+| Variabile | Significato |
+|---|---|
+| `COMSPEC` | percorso di KERNEL.ELF, per esempio `C:\P4DOS\KERNEL.ELF` |
+| `P4BOOT` | `CLEAN` (F5, o file di avvio disattivati nel SETUP) oppure `STEP` (F8) |
+
+## Sorgenti
+
+| File | Contenuto |
+|---|---|
+| `main.c` | POST, ordine di avvio |
+| `console.c`, `font_*.c` | console testo, font |
+| `kbd.c`, `usb_hid.c` | tastiera |
+| `disk.c`, `sdcard.c`, `dosfs.c` | dischi e servizi file DOS |
+| `loader.c` | loader ELF, processi, protezione |
+| `api.c` | la tabella delle API |
+| `gfx.c`, `img.c` | grafica e immagini |
+| `snd.c`, `snd_dec.c`, `third_party/` | suono e decoder |
+| `net.c`, `components/wolfssh_server` | rete, NTP, SSH |
+| `setup.c` | SETUP |
+| `monitor.c` | monitor |
+
+## Compilare e installare
+
+Da Git Bash:
+
+```
+MSYSTEM= powershell -NoProfile -ExecutionPolicy Bypass -Command 'Remove-Item env:MSYSTEM -ErrorAction SilentlyContinue; . C:\esp\v6.1.1\esp-idf\export.ps1 *> $null; Set-Location C:\Users\max_s\ESP32-Workspace\p4dos\bios; idf.py -p COM7 build flash'
+```
+
+Il sistema e i programmi si compilano con l'SDK ([API.md](API.md#compilare-un-programma)) e si
+copiano sul disco via SFTP/SCP, con `p4upload.py` o togliendo la scheda.
