@@ -56,7 +56,9 @@ static volatile bool s_cursor_on = true;
 static uint32_t s_dirty[3];   /* a bit per row */
 static SemaphoreHandle_t s_lock;
 static QueueHandle_t s_keys;
-static uint8_t *s_fb;
+static uint8_t *s_fb, *s_fb2, *s_fb3;   /* 2 and 3: graphics mode (gfx.c) */
+static esp_lcd_panel_handle_t s_panel;
+static volatile bool s_gfx;        /* graphics mode: the renderer leaves the screen alone */
 static bool s_hdmi;
 static bool s_serial_echo = true;
 static uint8_t s_serial_attr = 0xFF;   /* attribute last sent as SGR */
@@ -227,6 +229,7 @@ static void put_char(uint8_t c)
 		break;
 	case '\a':
 		ser_put("\a", 1);
+		snd_tone(880, 120, 40);
 		break;
 	case 0:
 		break;
@@ -428,6 +431,28 @@ bool con_hdmi_ok(void)
 	return s_hdmi;
 }
 
+bool con_display(struct esp_lcd_panel_t **panel, uint8_t *fb[3])
+{
+	*panel = s_panel;
+	fb[0] = s_fb;
+	fb[1] = s_fb2;
+	fb[2] = s_fb3;
+	return s_hdmi;
+}
+
+void con_gfx_take(void)
+{
+	xSemaphoreTake(s_render_lock, portMAX_DELAY);   /* a row being drawn finishes first */
+	s_gfx = true;
+	xSemaphoreGive(s_render_lock);
+}
+
+void con_gfx_release(void)
+{
+	s_gfx = false;
+	mark_all();
+}
+
 /* ---------------- rendering task ---------------- */
 
 static void render_row(int r, bool show_cursor)
@@ -492,6 +517,8 @@ static void render_task(void *arg)
 			blink = !blink;
 			mark(s_y);
 		}
+		if (s_gfx)
+			continue;   /* the rows stay dirty: redrawn when text comes back */
 		xSemaphoreTake(s_render_lock, portMAX_DELAY);
 		uint32_t d[3];
 		for (int i = 0; i < 3; i++)
@@ -609,6 +636,8 @@ static void serial_task(void *arg)
 			con_push_key(P4DOS_KEY_BACKSPACE);
 		} else if (c == 0x1C) {
 			kbdlog_dump();   /* Ctrl+\\ : keyboard diagnostics log, serial only */
+		} else if (c == 0x1D) {
+			img_screenshot();   /* Ctrl+] : PrtScr from a serial terminal */
 		} else if (c == 0x1B) {
 			int c1 = ser_getc(30);
 			if (c1 < 0) {
@@ -838,10 +867,9 @@ void con_init(void)
 			.lane_bit_rate_mbps = BSP_LCD_MIPI_DSI_LANE_BITRATE_MBPS,
 		},
 	};
-	esp_lcd_panel_handle_t panel = NULL;
 	esp_lcd_panel_io_handle_t io = NULL;
-	if (bsp_display_new(&cfg, &panel, &io) == ESP_OK &&
-	    esp_lcd_dpi_panel_get_frame_buffer(panel, 1, (void **)&s_fb) == ESP_OK && s_fb) {
+	if (bsp_display_new(&cfg, &s_panel, &io) == ESP_OK &&
+	    esp_lcd_dpi_panel_get_frame_buffer(s_panel, 3, (void **)&s_fb, (void **)&s_fb2, (void **)&s_fb3) == ESP_OK && s_fb) {
 		memset(s_fb, 0, SCR_W * SCR_H * BPP);
 		esp_cache_msync(s_fb, SCR_W * SCR_H * BPP, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
 		s_hdmi = true;

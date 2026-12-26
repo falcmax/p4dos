@@ -40,6 +40,10 @@ void con_serial_echo(bool on);              /* false: screen output not mirrored
 void con_serial_raw(const char *s, int n);  /* serial only, not shown on screen */
 void con_putcells(int x, int y, const char *s, int n, uint8_t attr);   /* no cursor move, no scroll */
 void con_attr_rect(int x, int y, int w, int h, uint8_t attr);          /* recolour, text kept */
+struct esp_lcd_panel_t;
+bool con_display(struct esp_lcd_panel_t **panel, uint8_t *fb[3]);   /* for gfx.c */
+void con_gfx_take(void);                    /* graphics mode: the text renderer stops */
+void con_gfx_release(void);                 /* text mode again: everything redrawn */
 
 /* ---- kbd.c: USB keyboard (TinyUSB host task) ---- */
 void kbd_init(void);                        /* also starts the USB host */
@@ -129,6 +133,57 @@ int env_list(int index, char *buf, uint32_t max);
 void net_init(void);                        /* if enabled in Setup; returns at once */
 int net_info(p4dos_net_info_t *info);
 bool net_time_synced(time_t *when);         /* clock set by NTP, and when */
+
+/* ---- gfx.c: graphics (API 3) ---- */
+void gfx_init(void);
+void gfx_proc_end(proc_t *p);
+void gfx_wb(const void *p, size_t n);       /* cache write-back in pieces */
+bool gfx_valid(const p4dos_surface_t *s);
+p4dos_surface_t *gfx_surface_alloc(int w, int h, int fmt, int pad_w, int pad_h);
+void gfx_surface_release(p4dos_surface_t *s);
+bool gfx_snapshot(uint8_t *dst);            /* copy of the screen, 1280x720 RGB888 */
+p4dos_surface_t *gfx_open(int w, int h, int format, uint32_t flags);
+void gfx_close(void);
+uint32_t gfx_present(void);
+uint32_t gfx_vsync(void);
+p4dos_surface_t *gfx_new(int w, int h, int format);
+void gfx_free(p4dos_surface_t *s);
+void gfx_fill(p4dos_surface_t *s, int x, int y, int w, int h, uint32_t color);
+void gfx_pixel(p4dos_surface_t *s, int x, int y, uint32_t color);
+uint32_t gfx_getpixel(const p4dos_surface_t *s, int x, int y);
+void gfx_line(p4dos_surface_t *s, int x0, int y0, int x1, int y1, uint32_t color);
+void gfx_rect(p4dos_surface_t *s, int x, int y, int w, int h, uint32_t color);
+void gfx_circle(p4dos_surface_t *s, int cx, int cy, int r, uint32_t color, int filled);
+int gfx_text(p4dos_surface_t *s, int x, int y, const char *text, uint32_t fg, uint32_t bg, uint32_t font);
+void gfx_blit(p4dos_surface_t *dst, int dx, int dy, const p4dos_surface_t *src, int sx, int sy, int w, int h,
+              uint32_t flags, uint32_t key);
+int gfx_stretch(p4dos_surface_t *dst, int dx, int dy, int dw, int dh, const p4dos_surface_t *src, int sx, int sy,
+                int sw, int sh, uint32_t flags);
+int gfx_blend(p4dos_surface_t *dst, int dx, int dy, const p4dos_surface_t *src, int sx, int sy, int w, int h, int alpha);
+
+/* ---- img.c: images (API 3) ---- */
+void img_init(void);
+void img_screenshot(void);                  /* PrtScr: saved by a BIOS task */
+p4dos_surface_t *img_load(const char *path, int format);
+p4dos_surface_t *img_decode(const void *data, uint32_t size, int format, p4dos_surface_t *into);
+int img_save(const p4dos_surface_t *s, const char *path, int quality);
+int img_error(void);
+
+/* ---- snd.c: sound (API 3) ---- */
+void snd_init(void);
+bool snd_ok(void);
+void snd_proc_end(proc_t *p);
+p4dos_sound_t *snd_load(const char *path);
+void snd_free(p4dos_sound_t *snd);
+int snd_play(const p4dos_sound_t *snd, int volume, int pan, uint32_t flags);
+int snd_voice(int voice, int volume, int pan, int rate);
+void snd_stop(int voice);
+int snd_stream_open(int rate, int channels);
+int snd_stream_write(int stream, const int16_t *frames, uint32_t count, int wait);
+void snd_stream_close(int stream);
+int snd_music(const char *path, uint32_t flags);
+void snd_tone(int freq_hz, int ms, int volume);
+int snd_volume(int volume);
 
 /* ---- monitor.c: serial/keyboard BIOS monitor ---- */
 void monitor_run(void);

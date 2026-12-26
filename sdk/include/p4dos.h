@@ -1,5 +1,5 @@
 /*
- * P4-DOS application interface (API v1).
+ * P4-DOS application interface (API v3).
  *
  * The only header a P4-DOS program needs (besides the C library). The BIOS in flash
  * implements these services and passes a pointer to the table to every program's
@@ -26,7 +26,7 @@ extern "C" {
 #endif
 
 #define P4DOS_API_MAGIC     0x41443450u   /* "P4DA" */
-#define P4DOS_API_VERSION   2   /* 2: net_info, con_mode */
+#define P4DOS_API_VERSION   3   /* 2: net_info, con_mode; 3: graphics, images, sound */
 
 /* ---- ELF note identifying a P4-DOS program (section .note.p4dos) ---- */
 #define P4DOS_NOTE_NAME     "P4DOS"
@@ -187,6 +187,75 @@ typedef struct {
 	uint32_t ssh_sessions;   /* SSH sessions ended since boot */
 } p4dos_net_info_t;
 
+/* ---- graphics (API 3) ----
+ * The program draws into surfaces (memory pictures) and shows one of them, the screen surface
+ * from gfx_open, with gfx_present: the BIOS scales it to the 1280x720 HDMI output with the P4's
+ * pixel processing accelerator (PPA), keeping the pixels square unless asked otherwise, and
+ * shows it from the next vertical blank (three display buffers: no tearing, 60 Hz at most).
+ * The program may also write surface pixels itself. Back in text mode at gfx_close and when
+ * the program ends. */
+#define P4DOS_PIX_I8        1   /* 1 byte per pixel: index into the surface's palette */
+#define P4DOS_PIX_RGB565    2   /* uint16_t rrrrrggggggbbbbb */
+#define P4DOS_PIX_RGB888    3   /* 3 bytes: blue, green, red (the display's own format) */
+#define P4DOS_PIX_ARGB8888  4   /* uint32_t 0xAARRGGBB, alpha 255 = opaque */
+
+/* Colours are 0xAARRGGBB (the alpha counts only where noted); on I8 surfaces the palette index. */
+#define P4DOS_RGB(r, g, b)  (0xFF000000u | ((uint32_t)(r) << 16) | ((uint32_t)(g) << 8) | (uint32_t)(b))
+#define P4DOS_RGBA(r, g, b, a) (((uint32_t)(a) << 24) | ((uint32_t)(r) << 16) | ((uint32_t)(g) << 8) | (uint32_t)(b))
+
+typedef struct {
+	uint32_t size;           /* sizeof(p4dos_surface_t) */
+	int32_t w, h;            /* pixels */
+	int32_t stride;          /* bytes from one row to the next */
+	uint32_t format;         /* P4DOS_PIX_* */
+	void *pixels;            /* the program may draw here directly */
+	uint32_t *palette;       /* I8: 256 colours 0x00RRGGBB (writable), else NULL */
+	int32_t clip_x, clip_y, clip_w, clip_h;   /* the drawing functions stay inside (default: all) */
+} p4dos_surface_t;
+
+/* gfx_open flags */
+#define P4DOS_GFX_STRETCH   0x0001   /* fill the whole screen (pixels no longer square) */
+#define P4DOS_GFX_INTEGER   0x0002   /* whole scale factors only: sharp pixels, wider borders */
+#define P4DOS_GFX_ROT90     0x0010   /* the picture turned 90 degrees counter-clockwise */
+#define P4DOS_GFX_ROT180    0x0020
+#define P4DOS_GFX_ROT270    0x0030
+#define P4DOS_GFX_DIRECT    0x0100   /* 1280x720 RGB888 only: the screen surface is the display
+                                        memory itself (fastest). After gfx_present `pixels` points
+                                        to another buffer holding an older frame: redraw it all. */
+
+/* gfx_text font: P4DOS_FONT_* | P4DOS_TEXT_SCALE(n) | P4DOS_TEXT_BG */
+#define P4DOS_FONT_8x8      0
+#define P4DOS_FONT_8x12     1
+#define P4DOS_FONT_8x16     2
+#define P4DOS_TEXT_SCALE(n) ((uint32_t)((n) & 15) << 8)   /* 1-15 times as large */
+#define P4DOS_TEXT_BG       0x10000                         /* fill the cells with bg */
+
+/* gfx_blit / gfx_stretch flags */
+#define P4DOS_BLIT_KEY      0x0001   /* gfx_blit: pixels equal to key are transparent */
+#define P4DOS_BLIT_FLIPX    0x0002   /* mirrored left-right */
+#define P4DOS_BLIT_FLIPY    0x0004   /* mirrored top-bottom */
+#define P4DOS_BLIT_ALPHA    0x0008   /* gfx_blit: an ARGB8888 source blended by its alpha */
+#define P4DOS_BLIT_ROT90    0x0010   /* gfx_stretch: turned counter-clockwise */
+#define P4DOS_BLIT_ROT180   0x0020
+#define P4DOS_BLIT_ROT270   0x0030
+
+/* ---- sound (API 3) ----
+ * A mixer in the BIOS plays at 44100 Hz stereo on the board's ES8311 codec (3.5 mm jack):
+ * sounds (samples in memory) on up to 32 voices, sample streams the program writes, one music
+ * file streamed from disk in the background (WAV, MP3, OGG) and a tone like the PC speaker. */
+typedef struct {
+	uint32_t size;           /* sizeof(p4dos_sound_t) */
+	void *data;              /* samples, the channels interleaved */
+	uint32_t frames;         /* samples per channel */
+	uint32_t rate;           /* Hz */
+	uint16_t channels;       /* 1 or 2 */
+	uint16_t bits;           /* 8 (unsigned) or 16 (signed) */
+	uint32_t loop_start;     /* the frame P4DOS_SND_LOOP goes back to */
+} p4dos_sound_t;
+
+#define P4DOS_SND_LOOP      0x0001   /* snd_play, snd_music: start again at the end */
+#define P4DOS_SND_STATUS    0x0100   /* snd_music: only ask (1 playing, 0 not) */
+
 typedef struct p4dos_api {
 	uint32_t magic;          /* P4DOS_API_MAGIC */
 	uint32_t version;        /* P4DOS_API_VERSION */
@@ -267,6 +336,66 @@ typedef struct p4dos_api {
 	/* mode P4DOS_MODE_*: set it (the screen is cleared); -1: only ask. Returns the mode now
 	 * in use, or -1 if mode is not valid. con_size gives the columns and rows. */
 	int (*con_mode)(int mode);
+
+	/* ---- graphics (API 3) ---- */
+	/* Graphics mode with a w x h screen surface (0, 0: the native 1280x720), format P4DOS_PIX_*,
+	 * flags P4DOS_GFX_*. NULL if it cannot. Calling it again changes the mode. */
+	p4dos_surface_t *(*gfx_open)(int w, int h, int format, uint32_t flags);
+	void (*gfx_close)(void);                            /* back to the text screen */
+	/* Show the screen surface from the next vertical blank (60 Hz); returns the frame number.
+	 * It waits only while the previous picture is still being put on screen. */
+	uint32_t (*gfx_present)(void);
+	uint32_t (*gfx_vsync)(void);                        /* wait for the next blank; frame number */
+	p4dos_surface_t *(*gfx_new)(int w, int h, int format);   /* cleared to 0 */
+	void (*gfx_free)(p4dos_surface_t *s);
+	void (*gfx_fill)(p4dos_surface_t *s, int x, int y, int w, int h, uint32_t color);
+	void (*gfx_pixel)(p4dos_surface_t *s, int x, int y, uint32_t color);
+	uint32_t (*gfx_getpixel)(const p4dos_surface_t *s, int x, int y);   /* as a colour, I8: index */
+	void (*gfx_line)(p4dos_surface_t *s, int x0, int y0, int x1, int y1, uint32_t color);
+	void (*gfx_rect)(p4dos_surface_t *s, int x, int y, int w, int h, uint32_t color);
+	void (*gfx_circle)(p4dos_surface_t *s, int cx, int cy, int r, uint32_t color, int filled);
+	/* CP437 text with the BIOS fonts; returns the width drawn in pixels */
+	int (*gfx_text)(p4dos_surface_t *s, int x, int y, const char *text, uint32_t fg, uint32_t bg,
+	                uint32_t font);
+	/* copy w x h pixels (any formats: converted), P4DOS_BLIT_KEY/FLIPX/FLIPY/ALPHA */
+	void (*gfx_blit)(p4dos_surface_t *dst, int dx, int dy, const p4dos_surface_t *src, int sx, int sy,
+	                 int w, int h, uint32_t flags, uint32_t key);
+	/* hardware scale (1/16 to 255 times) and turn/mirror of a block (PPA):
+	 * P4DOS_BLIT_FLIPX/FLIPY/ROT*; I8 is not taken as destination */
+	int (*gfx_stretch)(p4dos_surface_t *dst, int dx, int dy, int dw, int dh,
+	                   const p4dos_surface_t *src, int sx, int sy, int sw, int sh, uint32_t flags);
+	/* hardware alpha blend (PPA) of src over dst: the source alpha (ARGB8888) times alpha/255 */
+	int (*gfx_blend)(p4dos_surface_t *dst, int dx, int dy, const p4dos_surface_t *src, int sx, int sy,
+	                 int w, int h, int alpha);
+
+	/* ---- images (API 3) ---- */
+	/* JPEG (baseline, hardware decoder), PNG, BMP into a new surface; format 0 = RGB888, or
+	 * ARGB8888 for a PNG with transparency. NULL on error (see img_error). */
+	p4dos_surface_t *(*img_load)(const char *path, int format);
+	/* the same from memory; into != NULL: decoded into that surface if size and format match
+	 * (video frames without allocating) */
+	p4dos_surface_t *(*img_decode)(const void *data, uint32_t size, int format, p4dos_surface_t *into);
+	int (*img_save)(const p4dos_surface_t *s, const char *path, int quality);  /* .JPG (1-100) or .BMP */
+	int (*img_error)(void);                             /* the last img_load/img_decode error */
+
+	/* ---- sound (API 3) ---- */
+	p4dos_sound_t *(*snd_load)(const char *path);       /* WAV, MP3, OGG decoded into memory */
+	void (*snd_free)(p4dos_sound_t *snd);
+	/* play on a free voice: volume 0-100, pan -100 (left) to 100; returns the voice >= 0. The
+	 * descriptor is copied, the samples must stay. */
+	int (*snd_play)(const p4dos_sound_t *snd, int volume, int pan, uint32_t flags);
+	/* change a voice (-1 = keep; rate in Hz: pitch); returns 1 playing, 0 ended */
+	int (*snd_voice)(int voice, int volume, int pan, int rate);
+	void (*snd_stop)(int voice);                        /* -1: all the program's voices */
+	int (*snd_stream_open)(int rate, int channels);     /* returns a stream >= 0 */
+	/* queue 16-bit frames; wait != 0 blocks until all fit. Returns the frames taken. */
+	int (*snd_stream_write)(int stream, const int16_t *frames, uint32_t count, int wait);
+	void (*snd_stream_close)(int stream);
+	/* stream a WAV/MP3/OGG file in the background; NULL stops. Ends with the program that
+	 * started it (the shell's goes on). */
+	int (*snd_music)(const char *path, uint32_t flags);
+	void (*snd_tone)(int freq_hz, int ms, int volume);  /* square wave; freq 0 stops */
+	int (*snd_volume)(int volume);                      /* master 0-100, -1 asks; returns it */
 } p4dos_api_t;
 
 #define P4DOS_MODE_80x25    0   /* 16x28 cells: the 8x16 font drawn large */

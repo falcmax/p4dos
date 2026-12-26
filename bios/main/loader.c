@@ -734,6 +734,9 @@ int proc_exec(const char *path, int argc, char **argv)
 	r &= 0xFF;
 
 out:
+	/* graphics and sound first: voices may be playing the program's memory */
+	gfx_proc_end(p);
+	snd_proc_end(p);
 	free_all(p);
 	dosfs_close_owned(p);
 	if (p->done) vSemaphoreDelete(p->done);

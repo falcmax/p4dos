@@ -4,7 +4,7 @@ Sistema operativo stile MS-DOS per l'Olimex ESP32-P4-PC (ESP-IDF 6.1.1).
 
 | Livello | Dove | Cosa |
 |---|---|---|
-| BIOS + API | flash (`bios/`) | POST, console HDMI CP437 (80×25, 160×45, 160×60, 160×80) + seriale, tastiera USB (IT/US), C: microSD, D: chiavetta USB, Ethernet + server SSH/SFTP/SCP, loader ELF, tabella API, monitor |
+| BIOS + API | flash (`bios/`) | POST, console HDMI CP437 (80×25, 160×45, 160×60, 160×80) + seriale, tastiera USB (IT/US), C: microSD, D: chiavetta USB, Ethernet + server SSH/SFTP/SCP, grafica (PPA), immagini (JPEG hardware, PNG, BMP), suono (ES8311: mixer, WAV/MP3/OGG), loader ELF, tabella API, monitor |
 | Sistema | disco, `\P4DOS\KERNEL.ELF` (`os/`) | interprete dei comandi, `.BAT`, `AUTOEXEC.BAT` |
 | Programmi | disco, `.ELF` (`programs/`) | compilati con l'SDK (`sdk/`) |
 
@@ -47,6 +47,44 @@ CONFIG.SYS MS-DOS sono accettate e ignorate; `DEVICE` è segnalata come non supp
 Il modo di avvio si sceglie nel SETUP (Main, Text Mode); `MODE 160x60`, `MODE 80` o
 `MODE CON COLS=160 LINES=45` lo cambiano fino al reset, `MODE` mostra quello attuale. I
 programmi usano `p4dos_api->con_mode` e `con_size`. Il SETUP si disegna sempre a 80×25.
+
+## Grafica, immagini e suono (API 3)
+
+Tutto nel BIOS in flash, per ogni programma (`sdk/include/p4dos.h`):
+
+- **Modo grafico**: `gfx_open(w, h, formato, flag)` dà una *surface* schermo della risoluzione
+  voluta (320×240, 320×200, 640×480, 1280×720...) in I8 (256 colori con palette), RGB565,
+  RGB888 o ARGB8888. `gfx_present` la porta sull'uscita HDMI 1280×720 scalata dalla **PPA**
+  del P4 (pixel quadrati e bande nere, oppure `P4DOS_GFX_STRETCH`, `P4DOS_GFX_INTEGER`,
+  rotazione `P4DOS_GFX_ROT90/180/270`) con tre frame buffer: niente tearing, 60 Hz al
+  massimo, nessun frame perso. `P4DOS_GFX_DIRECT` fa disegnare direttamente nella memoria
+  video a 1280×720. `gfx_close` torna al testo, che si ridisegna.
+- **Disegno** su qualsiasi surface (`gfx_new`): `gfx_fill` (PPA per i blocchi grandi),
+  `gfx_pixel`, `gfx_line`, `gfx_rect`, `gfx_circle`, `gfx_text` (font del BIOS 8x8, 8x12,
+  8x16, ingranditi), `gfx_blit` (con conversione di formato, colore trasparente, specchio,
+  alpha), `gfx_stretch` (scala da 1/16 a 255 volte, rotazione e specchio in hardware),
+  `gfx_blend` (alpha blending in hardware). Ogni surface ha un rettangolo di clip e i pixel
+  sono accessibili direttamente.
+- **Immagini**: `img_load`/`img_decode` per JPEG (decoder hardware, baseline), PNG (tutti i
+  tipi, interlacciati compresi; inflate della ROM del chip) e BMP; `img_decode` può decodificare
+  dentro una surface esistente (fotogrammi video). `img_save` in JPG (encoder hardware) o BMP.
+- **Suono** sul codec ES8311 (uscita jack): mixer a 44100 Hz stereo con 32 voci (`snd_play`:
+  campioni 8/16 bit mono/stereo a qualsiasi frequenza, volume, pan, loop, intonazione con
+  `snd_voice`), stream che il programma riempie (`snd_stream_open/write`), musica in sottofondo
+  da file (`snd_music`), tono stile PC speaker (`snd_tone`, usato anche dal carattere `\a`),
+  volume generale. `snd_load` decodifica in memoria WAV (PCM 8/16/24/32 bit e float), MP3
+  (minimp3) e Ogg Vorbis (stb_vorbis).
+- Quando un programma termina, anche per un crash o Ctrl+Break, il BIOS chiude il modo
+  grafico, ferma le sue voci, i suoi stream e la sua musica e libera surface e suoni.
+
+Comandi: `PLAY file [/L]` suona un WAV/MP3/OGG in sottofondo (`/L` in loop, `PLAY` da solo lo
+ferma), `VOLUME [0-100]`. **Stamp** sulla tastiera (Ctrl+] da terminale seriale) salva lo
+schermo in `C:\SCREEN\SHOTnnnn.JPG`.
+
+Programmi: `VIEW file|*.JPG ...` (visualizzatore: Spazio/frecce, Home, I, Esc) e `GFXDEMO [1-6]`
+(primitive, sprite, plasma con palette, PPA, modo diretto, suono; `GFXDEMO 6 file` suona anche
+un file con `snd_load`). Prestazioni misurate: 320×240 → 960×720 a 60 fps (la PPA impiega
+11-12 ms per frame), JPEG 1920×1080 decodificato in circa 100 ms.
 
 ## Rete e trasferimento file
 
@@ -112,6 +150,8 @@ Sistema e programmi (Python del venv di IDF):
 PY=C:/Users/max_s/.espressif/python_env/idf6.1_py3.13_env/Scripts/python.exe
 $PY -I sdk/tools/p4cc.py -o build/KERNEL.ELF os/kernel.c
 $PY -I sdk/tools/p4cc.py -o build/HELLO.ELF programs/hello/hello.c
+$PY -I sdk/tools/p4cc.py -o build/GFXDEMO.ELF programs/gfxdemo/gfxdemo.c
+$PY -I sdk/tools/p4cc.py -o build/VIEW.ELF programs/view/view.c
 ```
 
 Installazione sulla SD dalla seriale (resetta la scheda, entra nel monitor, verifica il CRC):
@@ -130,4 +170,7 @@ In alternativa si copiano i file sulla SD o sulla chiavetta dal PC.
 - newlib-nano: `printf` senza `%lld`/`%llu`; `opendir` della libc non disponibile (usare `p4dos_api->d_open`);
 - niente redirezione `>`/`|` nella shell; senza rete l'orologio non è mantenuto allo spegnimento (`DATE`/`TIME`);
 - solo FAT12/16/32 (niente exFAT);
+- grafica: la PPA scala a passi di 1/16 (il blocco scalato viene centrato nel rettangolo
+  chiesto); JPEG solo baseline (non progressivi); niente GIF; un'immagine deve stare in PSRAM
+  (circa 24 MB liberi: una foto da 12 MP non ci sta);
 - `ls /` in SFTP mostra C:, non l'elenco dei dischi.

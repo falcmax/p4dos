@@ -197,6 +197,10 @@ static void key_event(const hid_ev_t *ev)
 		proc_break();   /* Ctrl+Break (Ctrl+Pause) */
 		return;
 	}
+	if (down && u == 0x46) {
+		img_screenshot();   /* PrtScr: the screen to \SCREEN\SHOTnnnn.JPG */
+		return;
+	}
 	if (!down) {
 		s_ups++;
 		if (s_repeat_key == u)

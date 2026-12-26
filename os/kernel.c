@@ -730,6 +730,8 @@ static int cmd_help(void)
 	       "  MODE [160x60]         text mode: 80x25, 160x45, 160x60, 160x80\n"
 	       "  PATH [dirs]           show or set the program search path\n"
 	       "  PAUSE                 wait for a key\n"
+	       "  PLAY [file] [/L]      play WAV/MP3/OGG music in the background (/L: loop);\n"
+	       "                        PLAY alone stops it\n"
 	       "  PROMPT [text]         set the prompt ($P path, $G >, $N drive, $D date, $T time)\n"
 	       "  REBOOT                restart the computer\n"
 	       "  REM                   comment (in batch files)\n"
@@ -740,6 +742,7 @@ static int cmd_help(void)
 	       "  TYPE file [/P]        show a text file (/P: a screen at a time)\n"
 	       "  VER                   show the version\n"
 	       "  VOL [d:]              show the volume label and space\n"
+	       "  VOLUME [0-100]        show or set the sound volume\n"
 	       "  X:                    change the current drive (C: SD card, D: USB drive)\n"
 	       "Programs (.ELF) and batch files (.BAT) run by name.\n");
 	return 0;
@@ -828,8 +831,8 @@ static int split_args(char *line, char **argv)
 
 static const char *s_internal[] = {
 	"CD", "CHDIR", "CLS", "COPY", "DATE", "DEL", "ERASE", "DIR", "ECHO", "EXIT", "HELP", "IPCONFIG", "KEYB", "MODE",
-	"MD", "MKDIR", "MEM", "PATH", "PAUSE", "PROMPT", "REBOOT", "REM", "REN", "RENAME", "RD",
-	"RMDIR", "SET", "TIME", "TYPE", "VER", "VOL", NULL
+	"MD", "MKDIR", "MEM", "PATH", "PAUSE", "PLAY", "PROMPT", "REBOOT", "REM", "REN", "RENAME", "RD",
+	"RMDIR", "SET", "TIME", "TYPE", "VER", "VOL", "VOLUME", NULL
 };
 
 static int execute(char *line);
@@ -1093,6 +1096,39 @@ static int execute(char *line)
 	}
 	if (!strcasecmp(c, "MODE"))
 		return cmd_mode(argc, argv);
+	if (!strcasecmp(c, "PLAY") || !strcasecmp(c, "VOLUME")) {
+		if (API->version < 3) {
+			printf("The BIOS has no sound support\n");
+			return 1;
+		}
+		if (!strcasecmp(c, "VOLUME")) {
+			if (argc > 1)
+				API->snd_volume(atoi(argv[1]));
+			printf("Sound volume: %d\n", API->snd_volume(-1));
+			return 0;
+		}
+		const char *file = NULL;
+		uint32_t flags = 0;
+		for (int i = 1; i < argc; i++) {
+			if (!strcasecmp(argv[i], "/L"))
+				flags |= P4DOS_SND_LOOP;
+			else
+				file = argv[i];
+		}
+		if (!file) {
+			const int was = API->snd_music(NULL, P4DOS_SND_STATUS);
+			API->snd_music(NULL, 0);
+			printf(was ? "Music stopped\n" : "No music playing\n");
+			return 0;
+		}
+		const int r = API->snd_music(file, flags);
+		if (r < 0) {
+			printf("%s: %s\n", file, API->strerror(-r));
+			return 1;
+		}
+		printf("Playing %s%s (PLAY alone stops it)\n", file, (flags & P4DOS_SND_LOOP) ? " in a loop" : "");
+		return 0;
+	}
 	if (!strcasecmp(c, "KEYB")) {
 		if (argc > 1 && API->kbd_layout(argv[1]) < 0) {
 			printf("Invalid keyboard code (UK, IT, US)\n");

@@ -107,6 +107,9 @@ void app_main(void)
 		post_memory();
 
 	dosfs_init();
+	gfx_init();
+	img_init();
+	snd_init();
 	loader_init();
 	disk_init();
 	kbd_init();
@@ -118,6 +121,7 @@ void app_main(void)
 		con_printf("  Video:        HDMI 1280x720, text %dx%d\n", cols, rows);
 	else
 		con_puts("  Video:        HDMI not available\n");
+	con_printf("  Sound:        %s\n", snd_ok() ? "ES8311, 44100 Hz stereo (line out)" : "not available");
 	con_puts("  Keyboard:     USB (layout ");
 	con_puts(kbd_layout_name());
 	con_puts("), serial console on USB-C\n");
