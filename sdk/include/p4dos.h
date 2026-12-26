@@ -1,5 +1,5 @@
 /*
- * P4-DOS application interface (API v3).
+ * P4-DOS application interface (API v4).
  *
  * The only header a P4-DOS program needs (besides the C library). The BIOS in flash
  * implements these services and passes a pointer to the table to every program's
@@ -26,7 +26,7 @@ extern "C" {
 #endif
 
 #define P4DOS_API_MAGIC     0x41443450u   /* "P4DA" */
-#define P4DOS_API_VERSION   3   /* 2: net_info, con_mode; 3: graphics, images, sound */
+#define P4DOS_API_VERSION   4   /* 2: net_info, con_mode; 3: graphics, images, sound; 4: f_redirect */
 
 /* ---- ELF note identifying a P4-DOS program (section .note.p4dos) ---- */
 #define P4DOS_NOTE_NAME     "P4DOS"
@@ -120,6 +120,12 @@ enum {
 #define P4DOS_ATTR_SYSTEM   0x04
 #define P4DOS_ATTR_DIR      0x10
 #define P4DOS_ATTR_ARCHIVE  0x20
+#define P4DOS_ATTR_DEVICE   0x40     /* f_fstat of a standard handle on the console or NUL */
+
+/* f_redirect targets besides an open file (API 4) */
+#define P4DOS_STD_CON       (-1)     /* the console */
+#define P4DOS_STD_NUL       (-2)     /* nothing: writes are dropped, reads give end of file */
+#define P4DOS_STD_QUERY     (-3)     /* only ask */
 
 typedef struct {
 	uint32_t size;           /* sizeof(p4dos_stat_t) */
@@ -396,6 +402,12 @@ typedef struct p4dos_api {
 	int (*snd_music)(const char *path, uint32_t flags);
 	void (*snd_tone)(int freq_hz, int ms, int volume);  /* square wave; freq 0 stops */
 	int (*snd_volume)(int volume);                      /* master 0-100, -1 asks; returns it */
+
+	/* ---- standard handles (API 4) ---- */
+	/* Point the program's standard input (0), output (1) or error (2) to an open file (fd >= 3),
+	 * P4DOS_STD_CON or P4DOS_STD_NUL; programs it runs from then on inherit them (how the shell
+	 * does > < and |). Returns the previous setting, or an error. P4DOS_STD_QUERY only asks. */
+	int (*f_redirect)(int std, int fd);
 } p4dos_api_t;
 
 #define P4DOS_MODE_80x25    0   /* 16x28 cells: the 8x16 font drawn large */

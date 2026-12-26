@@ -130,6 +130,7 @@ struct proc {
 	uint32_t fault_cause, fault_pc, fault_tval, fault_ra;
 	alloc_hdr_t allocs;   /* list head */
 	char name[16];
+	int8_t std[3];        /* standard handles: a file fd, P4DOS_STD_CON or P4DOS_STD_NUL */
 };
 
 static SemaphoreHandle_t s_mem_lock;
@@ -149,6 +150,22 @@ void loader_init(void)
 proc_t *proc_current(void)
 {
 	return (proc_t *)pvTaskGetThreadLocalStoragePointer(NULL, TLS_INDEX);
+}
+
+int proc_std(int i)
+{
+	proc_t *p = proc_current();
+	return p && i >= 0 && i < 3 ? p->std[i] : P4DOS_STD_CON;
+}
+
+int proc_set_std(int i, int fd)
+{
+	proc_t *p = proc_current();
+	if (!p || i < 0 || i > 2)
+		return -P4DOS_EINVAL;
+	const int old = p->std[i];
+	p->std[i] = fd;
+	return old;
 }
 
 /* ---------------- memory owned by programs ---------------- */
@@ -661,6 +678,8 @@ int proc_exec(const char *path, int argc, char **argv)
 		return -P4DOS_ENOMEM;
 	}
 	p->parent = proc_current();
+	for (int i = 0; i < 3; i++)   /* inherited, as in DOS */
+		p->std[i] = p->parent ? p->parent->std[i] : P4DOS_STD_CON;
 	const char *base = full;
 	for (const char *c = full; *c; c++)
 		if (*c == '\\')

@@ -114,11 +114,14 @@ int api_drv_get(void);
 int api_drv_set(int letter);
 int api_dir_get(int letter, char *buf, uint32_t max);
 int api_dir_set(const char *path);
+int api_redirect(int std, int fd);
 
 /* ---- loader.c: processes ---- */
 typedef struct proc proc_t;
 void loader_init(void);
 proc_t *proc_current(void);                 /* NULL for BIOS tasks */
+int proc_std(int i);                        /* standard handle i: file fd, P4DOS_STD_CON/NUL */
+int proc_set_std(int i, int fd);            /* returns the previous one */
 int proc_exec(const char *path, int argc, char **argv);
 void proc_exit(int code) __attribute__((noreturn));
 void proc_break(void);                      /* Ctrl+Break: stop the program in the foreground */

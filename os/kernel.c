@@ -45,9 +45,17 @@ static int interrupted(void)
 	return 0;
 }
 
+/* standard channels sent somewhere else than the console by > < | (API 4) */
+static int std_redirected(int std)
+{
+	return API->version >= 4 && API->f_redirect(std, P4DOS_STD_QUERY) != P4DOS_STD_CON;
+}
+
 /* "Press any key" pause, for /P; returns 1 if the user asked to stop */
 static int page_pause(int *lines)
 {
+	if (std_redirected(1))
+		return 0;
 	int rows;
 	API->con_size(NULL, &rows);
 	if (++*lines < rows - 1)
@@ -511,6 +519,115 @@ static int cmd_ren(int argc, char **argv)
 	return 0;
 }
 
+/* ---------------- paging (TYPE /P, MORE) and reading lines ---------------- */
+
+typedef struct {
+	int on, cols, rows, col, lines;
+	const char *prompt;
+} pager_t;
+
+static void pager_init(pager_t *pg, int on, const char *prompt)
+{
+	memset(pg, 0, sizeof(*pg));
+	pg->on = on && !std_redirected(1);   /* no pauses when the output goes to a file */
+	pg->prompt = prompt;
+	API->con_size(&pg->cols, &pg->rows);
+}
+
+/* the prompt goes straight to the screen even if stdout is redirected */
+static int pager_prompt(pager_t *pg)
+{
+	fflush(stdout);
+	API->con_write(pg->prompt, strlen(pg->prompt));
+	int k = API->con_getkey();
+	API->con_write("\r", 1);
+	for (size_t i = 0; i < strlen(pg->prompt); i++)
+		API->con_write(" ", 1);
+	API->con_write("\r", 1);
+	return k == 3 || k == P4DOS_KEY_ESC || k == 'q' || k == 'Q';
+}
+
+/* writes to stdout, a pause each screenful (long lines count as the rows they take); 1 = stop */
+static int pager_write(pager_t *pg, const char *buf, int n)
+{
+	if (!pg->on) {
+		fwrite(buf, 1, n, stdout);
+		return 0;
+	}
+	int start = 0;
+	for (int i = 0; i < n; i++) {
+		const char c = buf[i];
+		int eol = 0;
+		if (c == '\n')
+			eol = 1;
+		else if (c == '\t')
+			pg->col = (pg->col | 7) + 1;
+		else if (c != '\r')
+			pg->col++;
+		if (pg->col >= pg->cols)
+			eol = 1;
+		if (eol) {
+			fwrite(buf + start, 1, i + 1 - start, stdout);
+			start = i + 1;
+			pg->col = 0;
+			if (++pg->lines >= pg->rows - 1) {
+				pg->lines = 0;
+				if (pager_prompt(pg))
+					return 1;
+			}
+		}
+	}
+	if (start < n)
+		fwrite(buf + start, 1, n - start, stdout);
+	return 0;
+}
+
+/* reads text lines from a file or a standard channel (fd 0); stops at a DOS end of file (^Z) */
+typedef struct {
+	int fd, eof;
+	int32_t len, pos;
+	char buf[512];
+} reader_t;
+
+static void reader_init(reader_t *r, int fd)
+{
+	r->fd = fd;
+	r->eof = 0;
+	r->len = r->pos = 0;
+}
+
+/* the next line without its CR LF (longer ones are cut), or -1 at the end */
+static int reader_line(reader_t *r, char *out, int max)
+{
+	int n = 0, any = 0;
+	for (;;) {
+		if (r->pos >= r->len) {
+			if (r->eof)
+				break;
+			r->len = API->f_read(r->fd, r->buf, sizeof(r->buf));
+			r->pos = 0;
+			if (r->len <= 0) {
+				r->len = 0;
+				r->eof = 1;
+				break;
+			}
+		}
+		const char c = r->buf[r->pos++];
+		any = 1;
+		if (c == 0x1A) {
+			r->eof = 1;
+			r->len = r->pos = 0;
+			break;
+		}
+		if (c == '\n')
+			break;
+		if (c != '\r' && n < max - 1)
+			out[n++] = c;
+	}
+	out[n] = 0;
+	return (any || n) ? n : -1;
+}
+
 static int cmd_type(int argc, char **argv)
 {
 	const char *name = NULL;
@@ -530,11 +647,11 @@ static int cmd_type(int argc, char **argv)
 		err(fd);
 		return 1;
 	}
-	int cols;
-	API->con_size(&cols, NULL);
+	pager_t pg;
+	pager_init(&pg, pause, "Press any key to continue . . .");
 	char buf[512];
 	int32_t n;
-	int lines = 0, col = 0, stop = 0;
+	int stop = 0;
 	while (!stop && (n = API->f_read(fd, buf, sizeof(buf))) > 0) {
 		for (int i = 0; i < n; i++)
 			if (buf[i] == 0x1A) {   /* DOS end of file */
@@ -542,40 +659,234 @@ static int cmd_type(int argc, char **argv)
 				stop = 1;
 				break;
 			}
-		if (!pause) {
-			API->con_write(buf, n);
-		} else {
-			/* write line by line, a pause each screenful (long lines count as the rows they take) */
-			int start = 0;
-			for (int i = 0; i < n; i++) {
-				const char c = buf[i];
-				int eol = 0;
-				if (c == '\n')
-					eol = 1;
-				else if (c == '\t')
-					col = (col | 7) + 1;
-				else if (c != '\r')
-					col++;
-				if (col >= cols)
-					eol = 1;
-				if (eol) {
-					API->con_write(buf + start, i + 1 - start);
-					start = i + 1;
-					col = 0;
-					if (page_pause(&lines)) {
-						stop = 1;
-						break;
-					}
-				}
-			}
-			if (!stop && start < n)
-				API->con_write(buf + start, n - start);
-		}
+		if (pager_write(&pg, buf, n))
+			break;
 		if (interrupted())
 			break;
 	}
 	API->f_close(fd);
 	return 0;
+}
+
+/* ---------------- MORE, FIND, SORT: filters for | ---------------- */
+
+/* the file named on the command line, or stdin when it is redirected; -1 (message shown) if neither */
+static int filter_input(const char *name, const char *cmd)
+{
+	if (name) {
+		int fd = API->f_open(name, P4DOS_O_RDONLY);
+		if (fd < 0)
+			printf("File not found - %s\n", name);
+		return fd < 0 ? -1 : fd;
+	}
+	if (!std_redirected(0)) {
+		printf("%s reads a file, or the output of another command: %s file, or command | %s\n", cmd, cmd, cmd);
+		return -1;
+	}
+	return 0;
+}
+
+static int cmd_more(int argc, char **argv)
+{
+	const char *name = argc > 1 ? argv[1] : NULL;
+	int fd = filter_input(name, "MORE");
+	if (fd < 0)
+		return 1;
+	pager_t pg;
+	pager_init(&pg, 1, "-- More --");
+	static reader_t rd;
+	reader_init(&rd, fd);
+	char line[1024];
+	int n;
+	while ((n = reader_line(&rd, line, sizeof(line) - 1)) >= 0) {
+		line[n++] = '\n';
+		if (pager_write(&pg, line, n))
+			break;
+		if (interrupted())
+			break;
+	}
+	if (fd > 0)
+		API->f_close(fd);
+	return 0;
+}
+
+typedef struct {
+	const char *str;
+	int invert, count, number, nocase;
+	int found;                /* any line printed (or counted) */
+} find_t;
+
+static int find_has(const find_t *f, const char *line)
+{
+	if (!f->nocase)
+		return strstr(line, f->str) != NULL;
+	const size_t m = strlen(f->str);
+	for (const char *p = line; *p; p++)
+		if (!strncasecmp(p, f->str, m))
+			return 1;
+	return m == 0;
+}
+
+/* one input: header with the name (files only), the lines or their count */
+static int find_fd(find_t *f, int fd, const char *name)
+{
+	static reader_t rd;
+	reader_init(&rd, fd);
+	char line[1024];
+	long ln = 0, hits = 0;
+	if (name && !f->count)
+		printf("\n---------- %s\n", name);
+	while (reader_line(&rd, line, sizeof(line)) >= 0) {
+		ln++;
+		if (find_has(f, line) == f->invert)
+			continue;
+		hits++;
+		if (f->count)
+			continue;
+		if (f->number)
+			printf("[%ld]%s\n", ln, line);
+		else
+			printf("%s\n", line);
+		if (interrupted())
+			return 1;
+	}
+	if (f->count) {
+		if (name)
+			printf("---------- %s: %ld\n", name, hits);
+		else
+			printf("%ld\n", hits);
+	}
+	if (hits)
+		f->found = 1;
+	return 0;
+}
+
+static int find_one(const char *path, const char *name, void *ctx)
+{
+	(void)name;
+	int fd = API->f_open(path, P4DOS_O_RDONLY);
+	if (fd < 0) {
+		printf("File not found - %s\n", path);
+		return 0;
+	}
+	find_fd(ctx, fd, path);
+	API->f_close(fd);
+	return 0;
+}
+
+/* FIND [/V] [/C] [/N] [/I] "string" [files]: exit status 0 if found, 1 if not, 2 on errors */
+static int cmd_find(int argc, char **argv)
+{
+	find_t f = { 0 };
+	int files = 0, first = 0;
+	for (int i = 1; i < argc; i++) {
+		const char *a = argv[i];
+		if (a[0] == '/' && a[1] && !a[2]) {
+			switch (toupper((unsigned char)a[1])) {
+			case 'V': f.invert = 1; break;
+			case 'C': f.count = 1; break;
+			case 'N': f.number = 1; break;
+			case 'I': f.nocase = 1; break;
+			default: printf("Invalid switch - %s\n", a); return 2;
+			}
+		} else if (!f.str) {
+			f.str = a;
+		} else {
+			if (!first)
+				first = i;
+			files++;
+		}
+	}
+	if (!f.str) {
+		printf("FIND [/V] [/C] [/N] [/I] \"string\" [files]  (or command | FIND \"string\")\n"
+		       "  /V lines without the string  /C only count  /N line numbers  /I ignore case\n");
+		return 2;
+	}
+	if (!files) {
+		int fd = filter_input(NULL, "FIND");
+		if (fd < 0)
+			return 2;
+		find_fd(&f, fd, NULL);
+	} else {
+		for (int i = first; i < argc; i++) {
+			if (argv[i][0] == '/' || argv[i] == f.str)
+				continue;
+			int r = for_each(argv[i], find_one, &f, 0);
+			if (r == 0 || r == -P4DOS_ENOENT)
+				printf("File not found - %s\n", argv[i]);
+			else if (r < 0)
+				err(r);
+		}
+	}
+	return f.found ? 0 : 1;
+}
+
+static int s_sort_col, s_sort_rev;
+
+static int sort_cmp(const void *a, const void *b)
+{
+	const char *x = *(char *const *)a, *y = *(char *const *)b;
+	const size_t lx = strlen(x), ly = strlen(y);
+	x += (size_t)s_sort_col < lx ? (size_t)s_sort_col : lx;
+	y += (size_t)s_sort_col < ly ? (size_t)s_sort_col : ly;
+	const int r = strcasecmp(x, y);
+	return s_sort_rev ? -r : r;
+}
+
+/* SORT [/R] [/+n] [file]: the lines in order, ignoring case (/R reversed, /+n from column n) */
+static int cmd_sort(int argc, char **argv)
+{
+	const char *name = NULL;
+	s_sort_col = 0;
+	s_sort_rev = 0;
+	for (int i = 1; i < argc; i++) {
+		if (!strcasecmp(argv[i], "/R"))
+			s_sort_rev = 1;
+		else if (argv[i][0] == '/' && argv[i][1] == '+')
+			s_sort_col = atoi(argv[i] + 2) > 0 ? atoi(argv[i] + 2) - 1 : 0;
+		else if (argv[i][0] == '/') {
+			printf("Invalid switch - %s\n", argv[i]);
+			return 1;
+		} else
+			name = argv[i];
+	}
+	int fd = filter_input(name, "SORT");
+	if (fd < 0)
+		return 1;
+	static reader_t rd;
+	reader_init(&rd, fd);
+	char line[1024];
+	char **lines = NULL;
+	int n = 0, cap = 0, len, rc = 0;
+	while ((len = reader_line(&rd, line, sizeof(line))) >= 0) {
+		if (n == cap) {
+			cap = cap ? cap * 2 : 256;
+			char **nl = realloc(lines, cap * sizeof(char *));
+			if (!nl) {
+				rc = 1;
+				break;
+			}
+			lines = nl;
+		}
+		if (!(lines[n] = malloc(len + 1))) {
+			rc = 1;
+			break;
+		}
+		memcpy(lines[n++], line, len + 1);
+	}
+	if (fd > 0)
+		API->f_close(fd);
+	if (rc)
+		printf("Insufficient memory\n");
+	else {
+		qsort(lines, n, sizeof(char *), sort_cmp);
+		for (int i = 0; i < n; i++)
+			printf("%s\n", lines[i]);
+	}
+	for (int i = 0; i < n; i++)
+		free(lines[i]);
+	free(lines);
+	return rc;
 }
 
 static int cmd_ver(void)
@@ -721,12 +1032,14 @@ static int cmd_help(void)
 	       "  DATE [dd-mm-yyyy]     show or set the date\n"
 	       "  DEL / ERASE files     delete files (wildcards allowed)\n"
 	       "  DIR [path] [/W] [/P] [/A]  list files\n"
+	       "  FIND [/V/C/N/I] \"text\" [files]  lines containing the text\n"
 	       "  ECHO [ON|OFF|text]    show text, or turn command echo on/off\n"
 	       "  EXIT                  leave the command interpreter\n"
 	       "  IPCONFIG              network address and SSH server\n"
 	       "  KEYB [UK|IT|US]       keyboard layout\n"
 	       "  MD / MKDIR dir        make a directory\n"
 	       "  MEM                   show memory\n"
+	       "  MORE [file]           show a screen at a time (command | MORE)\n"
 	       "  MODE [160x60]         text mode: 80x25, 160x45, 160x60, 160x80\n"
 	       "  PATH [dirs]           show or set the program search path\n"
 	       "  PAUSE                 wait for a key\n"
@@ -738,13 +1051,17 @@ static int cmd_help(void)
 	       "  REN / RENAME old new  rename a file\n"
 	       "  RD / RMDIR dir        remove an empty directory\n"
 	       "  SET [name[=value]]    show or set environment variables\n"
+	       "  SORT [/R] [/+n] [file] sort lines (/R reverse, /+n from column n)\n"
 	       "  TIME [hh:mm[:ss]]     show or set the time\n"
 	       "  TYPE file [/P]        show a text file (/P: a screen at a time)\n"
 	       "  VER                   show the version\n"
 	       "  VOL [d:]              show the volume label and space\n"
 	       "  VOLUME [0-100]        show or set the sound volume\n"
 	       "  X:                    change the current drive (C: SD card, D: USB drive)\n"
-	       "Programs (.ELF) and batch files (.BAT) run by name.\n");
+	       "Programs (.ELF) and batch files (.BAT) run by name.\n"
+	       "  cmd > file   output to a file (>> appends, > NUL discards)\n"
+	       "  cmd < file   input from a file\n"
+	       "  cmd1 | cmd2  output of cmd1 as input of cmd2 (e.g. DIR | SORT | MORE)\n");
 	return 0;
 }
 
@@ -831,7 +1148,7 @@ static int split_args(char *line, char **argv)
 
 static const char *s_internal[] = {
 	"CD", "CHDIR", "CLS", "COPY", "DATE", "DEL", "ERASE", "DIR", "ECHO", "EXIT", "HELP", "IPCONFIG", "KEYB", "MODE",
-	"MD", "MKDIR", "MEM", "PATH", "PAUSE", "PLAY", "PROMPT", "REBOOT", "REM", "REN", "RENAME", "RD",
+	"MD", "MKDIR", "MEM", "MORE", "FIND", "SORT", "PATH", "PAUSE", "PLAY", "PROMPT", "REBOOT", "REM", "REN", "RENAME", "RD",
 	"RMDIR", "SET", "TIME", "TYPE", "VER", "VOL", "VOLUME", NULL
 };
 
@@ -958,7 +1275,7 @@ static int cmd_mode(int argc, char **argv)
 	return 1;
 }
 
-static int execute(char *line)
+static int execute_cmd(char *line)
 {
 	while (*line == ' ' || *line == '\t')
 		line++;
@@ -1048,6 +1365,9 @@ static int execute(char *line)
 	if (!strcasecmp(c, "COPY")) return cmd_copy(argc, argv);
 	if (!strcasecmp(c, "REN") || !strcasecmp(c, "RENAME")) return cmd_ren(argc, argv);
 	if (!strcasecmp(c, "TYPE")) return cmd_type(argc, argv);
+	if (!strcasecmp(c, "MORE")) return cmd_more(argc, argv);
+	if (!strcasecmp(c, "FIND")) return cmd_find(argc, argv);
+	if (!strcasecmp(c, "SORT")) return cmd_sort(argc, argv);
 	if (!strcasecmp(c, "CLS")) { API->con_clear(); return 0; }
 	if (!strcasecmp(c, "VER")) return cmd_ver();
 	if (!strcasecmp(c, "VOL")) return cmd_vol(argc, argv);
@@ -1138,6 +1458,189 @@ static int execute(char *line)
 		return 0;
 	}
 	return run_external(argc, argv);
+}
+
+/* ---------------- > >> < | ---------------- */
+
+#define MAX_PIPE 8
+
+typedef struct {
+	char *cmd;
+	char in[128], out[128];
+	int append;
+} seg_t;
+
+/* takes the file name after < or > out of the line (blanks it); 0 if missing */
+static int take_name(char *p, char *out, size_t max)
+{
+	while (*p == ' ' || *p == '\t')
+		p++;
+	size_t n = 0;
+	if (*p == '"') {
+		*p++ = ' ';
+		while (*p && *p != '"') {
+			if (n < max - 1)
+				out[n++] = *p;
+			*p++ = ' ';
+		}
+		if (*p)
+			*p = ' ';
+	} else {
+		while (*p && *p != ' ' && *p != '\t' && *p != '<' && *p != '>' && *p != '|') {
+			if (n < max - 1)
+				out[n++] = *p;
+			*p++ = ' ';
+		}
+	}
+	out[n] = 0;
+	return n > 0;
+}
+
+/* NUL and CON are devices; anything else is opened (or created). 0 and *fd, or an error */
+static int open_std(const char *name, int write, int append, int *fd)
+{
+	char n[8];
+	snprintf(n, sizeof(n), "%s", name);
+	size_t l = strlen(n);
+	if (l && n[l - 1] == ':')
+		n[l - 1] = 0;
+	if (!strcasecmp(n, "NUL")) {
+		*fd = P4DOS_STD_NUL;
+		return 0;
+	}
+	if (!strcasecmp(n, "CON")) {
+		*fd = P4DOS_STD_CON;
+		return 0;
+	}
+	int r = write ? API->f_open(name, P4DOS_O_WRONLY | P4DOS_O_CREAT | (append ? 0 : P4DOS_O_TRUNC))
+	              : API->f_open(name, P4DOS_O_RDONLY);
+	if (r < 0)
+		return r;
+	if (append)
+		API->f_lseek(r, 0, P4DOS_SEEK_END);
+	*fd = r;
+	return 0;
+}
+
+static void pipe_name(char *out, size_t max, int i)
+{
+	/* %TEMP% if that directory exists, else \P4DOS on the boot drive */
+	const char *t = API->env_get("TEMP");
+	static char def[16];
+	if (!t || !*t || !is_dir(t)) {
+		p4dos_sysinfo_t si = { .size = sizeof(si) };
+		API->sysinfo(&si);
+		snprintf(def, sizeof(def), "%c:\\P4DOS", si.boot_drive ? si.boot_drive : 'C');
+		t = def;
+	}
+	snprintf(out, max, "%s%sP4PIPE%d.TMP", t, t[strlen(t) - 1] == '\\' ? "" : "\\", i & 1);
+}
+
+/* runs a command line: splits it at | and takes < > >> out of each part, then runs the parts
+ * one after the other, DOS style, through temporary files */
+static int execute(char *line)
+{
+	if (!strpbrk(line, "<>|") || API->version < 4)
+		return execute_cmd(line);
+	{
+		/* REM keeps its text as it is */
+		const char *l = line;
+		while (*l == ' ' || *l == '\t')
+			l++;
+		if (!strncasecmp(l, "REM", 3) && (l[3] == ' ' || l[3] == '\t' || !l[3]))
+			return 0;
+	}
+	char buf[LINE * 2 + 2];
+	snprintf(buf, sizeof(buf), "%s", line);
+	seg_t seg[MAX_PIPE];
+	memset(seg, 0, sizeof(seg));
+	int ns = 0;
+	seg[ns++].cmd = buf;
+	int q = 0;
+	for (char *p = buf; *p; p++) {
+		if (*p == '"') {
+			q = !q;
+			continue;
+		}
+		if (q)
+			continue;
+		seg_t *sg = &seg[ns - 1];
+		if (*p == '|') {
+			if (ns == MAX_PIPE) {
+				printf("Too many pipes\n");
+				return 1;
+			}
+			*p = 0;
+			seg[ns++].cmd = p + 1;
+		} else if (*p == '<' || *p == '>') {
+			const int out = *p == '>';
+			*p = ' ';
+			if (out) {
+				sg->append = p[1] == '>';
+				if (sg->append)
+					*++p = ' ';
+			}
+			if (!take_name(p + 1, out ? sg->out : sg->in, sizeof(sg->out))) {
+				printf("Syntax error\n");
+				return 1;
+			}
+		}
+	}
+	for (int i = 0; i < ns; i++) {
+		char *c = seg[i].cmd;
+		size_t l = strlen(c);
+		while (l && (c[l - 1] == ' ' || c[l - 1] == '\t'))
+			c[--l] = 0;
+		while (*c == ' ' || *c == '\t')
+			c++;
+		seg[i].cmd = c;
+		if (!*c && ns > 1) {
+			printf("Syntax error\n");
+			return 1;
+		}
+	}
+
+	char tmp[2][160];
+	pipe_name(tmp[0], sizeof(tmp[0]), 0);
+	pipe_name(tmp[1], sizeof(tmp[1]), 1);
+	int rc = 0;
+	for (int i = 0; i < ns; i++) {
+		int in = P4DOS_STD_QUERY, out = P4DOS_STD_QUERY, r = 0;
+		const char *iname = seg[i].in[0] ? seg[i].in : (i > 0 ? tmp[(i - 1) & 1] : NULL);
+		const char *oname = seg[i].out[0] ? seg[i].out : (i < ns - 1 ? tmp[i & 1] : NULL);
+		if (iname && (r = open_std(iname, 0, 0, &in)) < 0) {
+			printf("File not found - %s\n", iname);
+			rc = 1;
+			break;
+		}
+		if (oname && (r = open_std(oname, 1, seg[i].out[0] && seg[i].append, &out)) < 0) {
+			printf("%s - %s\n", API->strerror(-r), oname);
+			if (in >= 0)
+				API->f_close(in);
+			rc = 1;
+			break;
+		}
+		fflush(stdout);
+		const int old_in = in != P4DOS_STD_QUERY ? API->f_redirect(0, in) : P4DOS_STD_QUERY;
+		const int old_out = out != P4DOS_STD_QUERY ? API->f_redirect(1, out) : P4DOS_STD_QUERY;
+		rc = execute_cmd(seg[i].cmd);
+		fflush(stdout);
+		if (old_out != P4DOS_STD_QUERY)
+			API->f_redirect(1, old_out);
+		if (old_in != P4DOS_STD_QUERY)
+			API->f_redirect(0, old_in);
+		if (out >= 0)
+			API->f_close(out);
+		if (in >= 0)
+			API->f_close(in);
+		if (s_exit)
+			break;
+	}
+	if (ns > 1) {
+		API->f_unlink(tmp[0]);
+		API->f_unlink(tmp[1]);
+	}
+	return rc;
 }
 
 static void show_prompt(void)
@@ -1285,6 +1788,8 @@ int main(int argc, char **argv)
 {
 	(void)argc;
 	(void)argv;
+	/* line buffered even if the first output goes to a file (> or |) */
+	setvbuf(stdout, NULL, _IOLBF, 256);
 	p4dos_sysinfo_t si = { .size = sizeof(si) };
 	API->sysinfo(&si);
 

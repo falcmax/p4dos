@@ -214,4 +214,6 @@ const p4dos_api_t bios_api = {
 	.snd_music = snd_music,
 	.snd_tone = snd_tone,
 	.snd_volume = snd_volume,
+
+	.f_redirect = api_redirect,
 };

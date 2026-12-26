@@ -48,6 +48,23 @@ Il modo di avvio si sceglie nel SETUP (Main, Text Mode); `MODE 160x60`, `MODE 80
 `MODE CON COLS=160 LINES=45` lo cambiano fino al reset, `MODE` mostra quello attuale. I
 programmi usano `p4dos_api->con_mode` e `con_size`. Il SETUP si disegna sempre a 80×25.
 
+## Redirezione e pipe (API 4)
+
+Come in DOS: `DIR > ELENCO.TXT` scrive l'uscita in un file, `>>` aggiunge in fondo, `> NUL` la
+butta via, `SORT < NOMI.TXT` legge l'ingresso da un file, `DIR | SORT | MORE` passa l'uscita di un
+comando al successivo. Le pipe girano un comando dopo l'altro attraverso file temporanei
+`P4PIPE0.TMP`/`P4PIPE1.TMP` in %TEMP% (se la cartella esiste) o in `\P4DOS` del disco di avvio,
+cancellati alla fine.
+
+Ogni programma ha i suoi canali 0, 1 e 2, ereditati da chi lo lancia: `p4dos_api->f_redirect(std, fd)`
+li manda a un file aperto, a `P4DOS_STD_CON` o `P4DOS_STD_NUL` e restituisce l'impostazione
+precedente (`P4DOS_STD_QUERY` chiede soltanto). Così `printf` di un programma qualsiasi finisce nel
+file; `isatty()` dice se il canale è ancora la console.
+
+Filtri interni: `MORE [file]` (una schermata alla volta, Q o Esc per uscire), `FIND [/V /C /N /I]
+"testo" [file]` (stato di uscita 0 se trovato, 1 se no) e `SORT [/R] [/+n] [file]` (senza
+distinzione tra maiuscole e minuscole). Con l'uscita rediretta TYPE /P, DIR /P e MORE non fanno pause.
+
 ## Grafica, immagini e suono (API 3)
 
 Tutto nel BIOS in flash, per ogni programma (`sdk/include/p4dos.h`):
@@ -168,7 +185,7 @@ In alternativa si copiano i file sulla SD o sulla chiavetta dal PC.
   BIOS non viene intercettata e può bloccare o riavviare la scheda; un errore dentro una
   chiamata al BIOS fatta dal programma riavvia la scheda; la shell (KERNEL.ELF) non si può fermare;
 - newlib-nano: `printf` senza `%lld`/`%llu`; `opendir` della libc non disponibile (usare `p4dos_api->d_open`);
-- niente redirezione `>`/`|` nella shell; senza rete l'orologio non è mantenuto allo spegnimento (`DATE`/`TIME`);
+- niente `2>` (stderr resta sulla console); senza rete l'orologio non è mantenuto allo spegnimento (`DATE`/`TIME`);
 - solo FAT12/16/32 (niente exFAT);
 - grafica: la PPA scala a passi di 1/16 (il blocco scalato viene centrato nel rettangolo
   chiesto); JPEG solo baseline (non progressivi); niente GIF; un'immagine deve stare in PSRAM

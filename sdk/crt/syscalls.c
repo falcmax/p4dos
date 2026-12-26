@@ -55,9 +55,20 @@ static void to_stat(const p4dos_stat_t *s, struct stat *st)
 	st->st_blksize = 512;
 }
 
+/* a standard channel is a terminal unless the shell redirected it to a file (API 4) */
+int _isatty(int fd)
+{
+	if (fd < 0 || fd > 2)
+		return 0;
+	if (API->version < 4)
+		return 1;
+	int t = API->f_redirect(fd, P4DOS_STD_QUERY);
+	return t == P4DOS_STD_CON;
+}
+
 int _fstat(int fd, struct stat *st)
 {
-	if (fd >= 0 && fd < 3) {
+	if (fd >= 0 && fd < 3 && _isatty(fd)) {
 		memset(st, 0, sizeof(*st));
 		st->st_mode = S_IFCHR;
 		return 0;
@@ -78,7 +89,7 @@ int _stat(const char *path, struct stat *st)
 	return r;
 }
 
-int _isatty(int fd) { return fd >= 0 && fd < 3; }
+
 int _getpid(void) { return 1; }
 int _kill(int pid, int sig) { (void)pid; (void)sig; errno = ENOSYS; return -1; }
 

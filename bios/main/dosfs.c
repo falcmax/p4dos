@@ -217,6 +217,23 @@ static fd_t *get_fd(int fd)
 	return &s_fd[fd];
 }
 
+/* a standard handle (0-2) as the program has it: a file fd, P4DOS_STD_CON or P4DOS_STD_NUL */
+static int std_target(int fd)
+{
+	return fd >= 0 && fd < 3 ? proc_std(fd) : fd;
+}
+
+int api_redirect(int std, int fd)
+{
+	if (std < 0 || std > 2)
+		return -P4DOS_EINVAL;
+	if (fd == P4DOS_STD_QUERY)
+		return proc_std(std);
+	if (fd != P4DOS_STD_CON && fd != P4DOS_STD_NUL && !get_fd(fd))
+		return -P4DOS_EBADF;
+	return proc_set_std(std, fd);
+}
+
 int api_open(const char *path, int flags)
 {
 	char fp[PATH_MAX_ + 4];
@@ -289,7 +306,10 @@ int api_close(int fd)
 
 int32_t api_read(int fd, void *buf, uint32_t n)
 {
-	if (fd == 0) {
+	fd = std_target(fd);
+	if (fd == P4DOS_STD_NUL)
+		return 0;
+	if (fd == P4DOS_STD_CON) {
 		/* cooked console input, a line at a time */
 		if (s_line_pos >= s_line_len) {
 			int l = con_readline(s_line, sizeof(s_line) - 1);
@@ -316,7 +336,10 @@ int32_t api_read(int fd, void *buf, uint32_t n)
 
 int32_t api_write(int fd, const void *buf, uint32_t n)
 {
-	if (fd == 1 || fd == 2) {
+	fd = std_target(fd);
+	if (fd == P4DOS_STD_NUL)
+		return n;
+	if (fd == P4DOS_STD_CON) {
 		con_write(buf, n);
 		return n;
 	}
@@ -334,7 +357,8 @@ int32_t api_write(int fd, const void *buf, uint32_t n)
 
 int32_t api_lseek(int fd, int32_t off, int whence)
 {
-	if (fd >= 0 && fd < 3)
+	fd = std_target(fd);
+	if (fd < 3)
 		return -P4DOS_ESPIPE;
 	fd_t *f = get_fd(fd);
 	if (!f)
@@ -388,8 +412,11 @@ int api_fstat(int fd, p4dos_stat_t *st)
 	if (!st || st->size < sizeof(p4dos_stat_t))
 		return -P4DOS_EINVAL;
 	memset(((uint8_t *)st) + 4, 0, sizeof(*st) - 4);
-	if (fd >= 0 && fd < 3)
+	fd = std_target(fd);
+	if (fd < 3) {
+		st->attr = P4DOS_ATTR_DEVICE;   /* the console or NUL */
 		return 0;
+	}
 	fd_t *f = get_fd(fd);
 	if (!f)
 		return -P4DOS_EBADF;
