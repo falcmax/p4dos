@@ -335,6 +335,14 @@ static int stream_write(stream_t *st, const int16_t *f, uint32_t count, int ch, 
 	return done;
 }
 
+int snd_stream_queued(int h)
+{
+	const int i = h & 0xFF;
+	if (h < 0 || i >= MUSIC || !s_streams[i].open)
+		return -P4DOS_EINVAL;
+	return (int)(s_streams[i].wr - s_streams[i].rd);
+}
+
 int snd_stream_write(int h, const int16_t *frames, uint32_t count, int wait)
 {
 	const int i = h & 0xFF, ch = (h >> 8) & 3;

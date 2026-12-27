@@ -161,6 +161,7 @@ Programmi esterni nel repository (`programs/`, da copiare in `\P4DOS\BIN`):
 | `GFXDEMO [1-6] [file]` | demo di grafica e suono (primitive, sprite, plasma, PPA, modo diretto, suono) |
 | `PING host [-n n] [-l byte] [-w ms] [-t]` | echo ICMP come in Windows (4 volte, 32 byte; `-t` fino a Esc o Ctrl+C) con le statistiche |
 | `NSLOOKUP nome ...` | il server DNS e l'indirizzo IPv4 di ogni nome |
+| `MIDI [/Q]` | monitor e sintetizzatore USB MIDI: elenca i dispositivi, mostra ogni messaggio (canale, nota, velocità, controller, pitch bend) e le note premute su una tastiera di 5 ottave (C2-C7), e le suona con un sintetizzatore a 16 voci (sustain CC 64, pitch bend ±2 semitoni, modulazione = vibrato, volume CC 7). Tasti: 1-4 forma d'onda (sinusoide, dente di sega, quadra, organo), + e - volume, T nota di prova verso il dispositivo, Spazio spegne tutte le note, Esc esce. La barra del titolo mostra il carico della CPU del sintetizzatore e i buchi (stream rimasto vuoto). `/Q` niente elenco dei messaggi |
 | `WGET url [-O file]` | scarica un file via HTTP (segue i redirect; `-O -` lo mostra a schermo; niente HTTPS); avanzamento in KB e KB/s |
 | `BLOCKS` | gioco a blocchi che cadono (frecce, Su/X e Z ruotano, Spazio fa cadere, C tiene da parte, P pausa, M musica, Esc esce); il record in `BLOCKS.HI` accanto al programma; un file `MUSIC.MP3`, `.OGG` o `.WAV` nella stessa cartella sostituisce la musica sintetizzata (suonato con `snd_music`) |
 | `VIEW file\|*.JPG ...` | visualizzatore di immagini JPEG/PNG/BMP (Spazio/frecce, Home, I informazioni, Esc) |

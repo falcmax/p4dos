@@ -137,6 +137,10 @@ void app_main(void)
 	bool wheel;
 	if (usb_hid_mice(&wheel))
 		con_printf("  Mouse:        USB%s\n", wheel ? ", with wheel" : "");
+	const char *midi_name;
+	const int midis = midi_ports(&midi_name);
+	if (midis)
+		con_printf("  MIDI:         %s%s\n", midi_name, midis > 1 ? " and others" : "");
 
 	con_puts("\n  Press DEL to enter SETUP, ESC for the BIOS monitor, F5/F8 for startup options\r");
 	bool monitor = false, setup = false;

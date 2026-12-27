@@ -9,6 +9,7 @@ idf_component_register(SRCS ${TUSB_DIR}/tusb.c
                             ${TUSB_DIR}/host/usbh.c
                             ${TUSB_DIR}/host/hub.c
                             ${TUSB_DIR}/class/hid/hid_host.c
+                            ${TUSB_DIR}/class/midi/midi_host.c
                             ${TUSB_DIR}/portable/synopsys/dwc2/dwc2_common.c
                             ${TUSB_DIR}/portable/synopsys/dwc2/hcd_dwc2.c
                        INCLUDE_DIRS include ${TUSB_DIR}

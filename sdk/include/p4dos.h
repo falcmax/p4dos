@@ -26,9 +26,10 @@ extern "C" {
 #endif
 
 #define P4DOS_API_MAGIC     0x41443450u   /* "P4DA" */
-#define P4DOS_API_VERSION   9   /* 2: net_info, con_mode; 3: graphics, images, sound; 4: f_redirect;
+#define P4DOS_API_VERSION   10  /* 2: net_info, con_mode; 3: graphics, images, sound; 4: f_redirect;
                                  * 5: f_chmod, f_utime; 6: con_key_mods; 7: mouse; 8: sockets, ping;
-                                 * 9: kbd_state, snd_music_volume, snd_pause, FLAC */
+                                 * 9: kbd_state, snd_music_volume, snd_pause, FLAC;
+                                 * 10: USB MIDI, snd_stream_queued */
 
 /* ---- ELF note identifying a P4-DOS program (section .note.p4dos) ---- */
 #define P4DOS_NOTE_NAME     "P4DOS"
@@ -277,6 +278,29 @@ typedef struct {
 	uint32_t ttl;            /* of the reply */
 	uint32_t bytes;          /* data bytes in the reply */
 } p4dos_ping_t;
+
+/* ---- MIDI (API 10) ---- */
+#define P4DOS_MIDI_PORTS    4
+
+/* midi_read: one MIDI message, or up to 3 bytes of a SysEx. A Note On with velocity 0 is
+ * a Note Off, as in MIDI. */
+typedef struct {
+	uint32_t time_ms;        /* when it came (the time_us clock / 1000) */
+	uint8_t port;            /* the device, 0-3 (midi_info) */
+	uint8_t cable;           /* the device's virtual cable, 0-15 */
+	uint8_t len;             /* bytes in msg: 1-3 */
+	uint8_t msg[3];          /* status byte, then data bytes */
+	uint8_t reserved[2];
+} p4dos_midi_t;
+
+typedef struct {
+	uint32_t size;           /* sizeof(p4dos_midi_info_t) */
+	uint16_t vid, pid;       /* USB vendor and product */
+	uint8_t in_cables;       /* cables it sends on (keyboard to P4) */
+	uint8_t out_cables;      /* cables it takes (P4 to device); 0: midi_write can't */
+	uint8_t reserved[2];
+	char name[48];           /* the USB product string */
+} p4dos_midi_info_t;
 
 /* ---- graphics (API 3) ----
  * The program draws into surfaces (memory pictures) and shows one of them, the screen surface
@@ -538,6 +562,17 @@ typedef struct p4dos_api {
 	void (*kbd_state)(uint8_t keys[32]);
 	int (*snd_music_volume)(int volume);                   /* 0-100 (100 at start), -1 asks */
 	void (*snd_pause)(int on);                             /* holds the program's voices, streams, music */
+
+	/* ---- MIDI (API 10): USB MIDI devices, ports 0-3 ---- */
+	/* 1 and *info filled if a device is on the port, 0 if not */
+	int (*midi_info)(int port, p4dos_midi_info_t *info);
+	/* the messages that came (up to max, no waiting): the number; the first call of a
+	 * program drops the ones that came before it */
+	int (*midi_read)(p4dos_midi_t *ev, int max);
+	/* MIDI bytes (whole messages, SysEx too) to the device: the number queued */
+	int (*midi_write)(int port, const uint8_t *data, int len);
+	/* stereo frames still to play in the stream (to keep a synthesizer's latency low) */
+	int (*snd_stream_queued)(int stream);
 } p4dos_api_t;
 
 #define P4DOS_MODE_80x25    0   /* 16x28 cells: the 8x16 font drawn large */

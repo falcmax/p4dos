@@ -20,5 +20,6 @@
 #define CFG_TUH_HID 8
 #define CFG_TUH_HID_EPIN_BUFSIZE 64
 #define CFG_TUH_HID_EPOUT_BUFSIZE 8
+#define CFG_TUH_MIDI 4              /* P4-DOS: USB MIDI keyboards (midi.c) */
 
 #endif

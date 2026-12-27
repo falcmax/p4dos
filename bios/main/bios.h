@@ -55,7 +55,15 @@ void mouse_detached(void);
 int usb_hid_mice(bool *wheel);
 void kbd_state(uint8_t keys[32]);           /* kbd.c: USB keys held (HID usage bits), API 9 */
 int snd_music_volume(int volume);           /* snd.c, API 9 */
-void snd_pause(int on);                /* usb_hid.c: mice attached, any with a wheel */
+void snd_pause(int on);                     /* snd.c, API 9 */
+int snd_stream_queued(int h);               /* snd.c, API 10 */
+/* ---- midi.c (API 10) ---- */
+int midi_info(int port, p4dos_midi_info_t *info);
+int midi_read(p4dos_midi_t *ev, int max);
+int midi_write(int port, const uint8_t *data, int len);
+void midi_dump(void);                       /* Ctrl+\\ diagnostics */
+void midi_poll(void);                       /* USB task: sends the queued bytes */
+int midi_ports(const char **first);         /* POST: devices, the first one's name */
 struct esp_lcd_panel_t;
 bool con_display(struct esp_lcd_panel_t **panel, uint8_t *fb[3]);   /* for gfx.c */
 void con_gfx_take(void);                    /* graphics mode: the text renderer stops */
@@ -147,6 +155,7 @@ void proc_exit(int code) __attribute__((noreturn));
 void proc_break(void);                      /* Ctrl+Break: stop the program in the foreground */
 bool proc_break_pending(void);              /* the current program was asked to stop: BIOS waits return */
 void sock_proc_end(proc_t *p);              /* netapi.c: close the program's sockets */
+void midi_proc_end(proc_t *p);              /* midi.c: the program stops reading MIDI */
 void *proc_alloc(uint32_t size);
 void proc_free(void *p);
 void *proc_realloc(void *p, uint32_t size);

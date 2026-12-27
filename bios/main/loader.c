@@ -767,6 +767,7 @@ out:
 	gfx_proc_end(p);
 	snd_proc_end(p);
 	sock_proc_end(p);
+	midi_proc_end(p);
 	free_all(p);
 	dosfs_close_owned(p);
 	if (p->done) vSemaphoreDelete(p->done);

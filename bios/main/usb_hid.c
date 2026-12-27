@@ -126,6 +126,8 @@ static bool contains(const uint8_t *keys, uint8_t k)
 }
 
 /* Boot keyboard report: modifiers, reserved, 6 key usages. */
+static bool keys_down(const hid_slot_t *s);
+
 static void keyboard_report(hid_slot_t *s, const uint8_t *data, uint16_t len)
 {
 	if (len < 8)
@@ -250,15 +252,33 @@ static void release_all(hid_slot_t *s)
 
 /* ---------------- TinyUSB callbacks (run on the USB task) ---------------- */
 
+/* diag: the last USB attach/detach events, for the Ctrl+\ dump */
+#define DEVLOG_N 16
+static struct { uint32_t ms; uint16_t vid, pid; uint8_t addr, on; } s_devlog[DEVLOG_N];
+static volatile uint32_t s_devlog_w;
+
+static void devlog(uint8_t daddr, uint16_t vid, uint16_t pid, uint8_t on)
+{
+	const uint32_t i = s_devlog_w % DEVLOG_N;
+	s_devlog[i].ms = (uint32_t)(esp_timer_get_time() / 1000);
+	s_devlog[i].addr = daddr;
+	s_devlog[i].vid = vid;
+	s_devlog[i].pid = pid;
+	s_devlog[i].on = on;
+	s_devlog_w++;
+}
+
 void tuh_mount_cb(uint8_t daddr)
 {
 	uint16_t vid = 0, pid = 0;
 	tuh_vid_pid_get(daddr, &vid, &pid);
+	devlog(daddr, vid, pid, 1);
 	ESP_LOGI(TAG, "device %u mounted (%04x:%04x)", daddr, vid, pid);
 }
 
 void tuh_umount_cb(uint8_t daddr)
 {
+	devlog(daddr, 0, 0, 0);
 	ESP_LOGI(TAG, "device %u removed", daddr);
 }
 
@@ -352,6 +372,15 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t idx, const uint8_t *re
 				s->part_len = 0;
 				kbdlog_add('C', s->part, 8);
 				keyboard_report(s, s->part, 8);
+			} else if (len <= 3 && !(report[0] | report[1] | (len > 2 ? report[2] : 0)) && keys_down(s)) {
+				/* an empty tail with its head lost, while keys are held: the keyboard sends a
+				 * report only when something changes, and with keys down that is almost always
+				 * the release (seen: Enter held for 1.7 s, repeating, until the next key).
+				 * The keys go up, the modifiers are kept (the head had them). */
+				uint8_t up[8] = { s->prev_mods };
+				kbdlog_add('L', report, len);            /* lost head: keys released */
+				keyboard_report(s, up, 8);
+				s->part_len = 0;
 			} else {
 				kbdlog_add('I', report, len);            /* ignored */
 				s->part_len = 0;
@@ -460,6 +489,7 @@ void usb_hid_task(void *arg)
 
 	for (;;) {
 		tuh_task_ext(10, false);
+		midi_poll();
 		for (int i = 0; i < MAX_HID; i++) {
 			hid_slot_t *h = &s_hid[i];
 			if (h->kind != HID_KIND_NONE && !h->armed && tuh_hid_mounted(h->addr, h->inst))
@@ -551,6 +581,27 @@ void kbdlog_dump(void)
 		             e->type, e->d[0], e->d[1], e->d[2], e->d[3], e->d[4], e->d[5], e->d[6], e->d[7], e->n, e->len);
 		con_serial_raw(line, n);
 	}
+	extern volatile uint32_t tuh_dwc2_irqs;
+	const uint32_t i0 = tuh_dwc2_irqs;
+	vTaskDelay(pdMS_TO_TICKS(100));
+	n = snprintf(line, sizeof(line), "USB interrupts: %lu/s (total %lu)\r\n",
+	             (unsigned long)(tuh_dwc2_irqs - i0) * 10, (unsigned long)tuh_dwc2_irqs);
+	con_serial_raw(line, n);
+	for (uint8_t a = 1; a <= CFG_TUH_DEVICE_MAX + CFG_TUH_HUB; a++)
+		if (tuh_mounted(a)) {
+			uint16_t vid = 0, pid = 0;
+			tuh_vid_pid_get(a, &vid, &pid);
+			n = snprintf(line, sizeof(line), "device %u: %04x:%04x\r\n", a, vid, pid);
+			con_serial_raw(line, n);
+		}
+	const uint32_t dw = s_devlog_w;
+	for (uint32_t i = dw > DEVLOG_N ? dw - DEVLOG_N : 0; i < dw; i++) {
+		n = snprintf(line, sizeof(line), "%8lu %s addr %u %04x:%04x\r\n", (unsigned long)s_devlog[i % DEVLOG_N].ms,
+		             s_devlog[i % DEVLOG_N].on ? "mount " : "remove", s_devlog[i % DEVLOG_N].addr,
+		             s_devlog[i % DEVLOG_N].vid, s_devlog[i % DEVLOG_N].pid);
+		con_serial_raw(line, n);
+	}
+	midi_dump();
 	con_serial_raw("=== END\r\n", 9);
 }
 

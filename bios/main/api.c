@@ -248,4 +248,8 @@ const p4dos_api_t bios_api = {
 	.kbd_state = kbd_state,
 	.snd_music_volume = snd_music_volume,
 	.snd_pause = snd_pause,
+	.midi_info = midi_info,
+	.midi_read = midi_read,
+	.midi_write = midi_write,
+	.snd_stream_queued = snd_stream_queued,
 };

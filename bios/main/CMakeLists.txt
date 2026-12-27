@@ -1,7 +1,7 @@
 # P4-DOS BIOS: POST, boot, and the API services programs call (sdk/include/p4dos.h).
 idf_component_register(
     SRCS "main.c" "console.c" "kbd.c" "disk.c" "dosfs.c" "loader.c" "api.c" "monitor.c" "setup.c" "net.c"
-         "usb_hid.c" "sdcard.c" "font_8x16.c" "font_8x8.c" "font_8x12.c"
+         "usb_hid.c" "midi.c" "sdcard.c" "font_8x16.c" "font_8x8.c" "font_8x12.c"
          "gfx.c" "img.c" "snd.c" "snd_dec.c" "mouse.c" "netapi.c"
     INCLUDE_DIRS "." "../../sdk/include"
     PRIV_REQUIRES fatfs esp_timer esp_lcd esp_driver_ppa esp_driver_usb_serial_jtag

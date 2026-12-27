@@ -108,6 +108,9 @@ typedef struct {
   uint8_t  nak_pending;    // P4DOS: last halt of a non-split OUT came from a NAK
   uint8_t  nak_deferred;   // P4DOS: restart put off to the next SOF (busy device NAKing: no interrupt storm)
   uint8_t  ping_wait;      // P4DOS: started with PING, its ACK not seen yet
+  uint8_t  in_nak;         // P4DOS: the halt being waited for comes from a split bulk IN NAK
+  uint8_t  in_nak_count;   // P4DOS: NAKs in a row on that IN
+  uint8_t  in_wait;        // P4DOS: SOFs to wait before the next IN token (idle device polled)
 } hcd_xfer_t;
 
 typedef struct {
@@ -800,6 +803,7 @@ static bool edpt_abort_xfer_locked(uint8_t rhport, uint8_t dev_addr, uint8_t ep_
       channel_disable(dwc2, channel);   // de-allocated in the interrupt handler
     } else {
       xfer->nak_pending = xfer->nak_deferred = 0;
+      xfer->in_wait = xfer->in_nak = 0;
       channel->hcintmsk = 0;
       channel_dealloc(dwc2, ch_id);
       np_fifo_flush_if_idle(dwc2, ch_id);
@@ -1062,6 +1066,7 @@ static bool handle_channel_in_slave(dwc2_regs_t* dwc2, uint8_t ch_id, uint32_t h
     if (hcsplt.split_en == 1u) {
       hcsplt.split_compl = 0; // restart with start-split
       channel->hcsplt = hcsplt.value;
+      xfer->in_nak = !channel_is_periodic(channel->hcchar);
     }
 
     channel_disable(dwc2, channel);
@@ -1069,6 +1074,9 @@ static bool handle_channel_in_slave(dwc2_regs_t* dwc2, uint8_t ch_id, uint32_t h
     xfer->err_count = 0;
 
     if (hcsplt.split_en == 1u) {
+      if (hcsplt.split_compl == 1) {
+        xfer->in_nak_count = 0;   // P4DOS: data came
+      }
       if (hcsplt.split_compl == 0) {
         // start split is ACK --> do complete split
         channel->hcintmsk |= HCINT_NYET;
@@ -1097,8 +1105,21 @@ static bool handle_channel_in_slave(dwc2_regs_t* dwc2, uint8_t ch_id, uint32_t h
       is_done      = true;
     } else if (xfer->closing == 1) {
       is_done = true;
+    } else if (xfer->in_nak && ++xfer->in_nak_count >= 4) {
+      // P4DOS: a Full-Speed device behind the hub with nothing to send (a MIDI keyboard's bulk IN
+      // waiting for a key) NAKs every start/complete split: retrying at once made ~200000
+      // interrupts a second, starving the BIOS (sound, video). After 4 NAKs in a row the next
+      // try waits 1 ms (8 SOFs); a busy device still gets its first retries immediately.
+      xfer->in_nak = 0;
+      xfer->in_nak_count = 4;
+      xfer->in_wait = 8;
+      if (0 == (dwc2->gintmsk & GINTMSK_SOFM)) {
+        dwc2->gintsts = GINTSTS_SOF;
+        dwc2->gintmsk |= GINTMSK_SOFM;
+      }
     } else {
       // got here due to NAK or NYET
+      xfer->in_nak = 0;
       channel_xfer_in_retry(dwc2, ch_id, hcint);
     }
   } else if (hcint & HCINT_DATATOGGLE_ERR) {
@@ -1566,6 +1587,17 @@ static bool handle_sof_irq(uint8_t rhport, bool in_isr) {
         more_isr = true;
       }
     }
+    if (xfer->allocated && xfer->in_wait) {
+      // P4DOS: an idle split bulk IN polled once per millisecond (see handle_channel_in_slave)
+      if (xfer->closing || xfer->result != XFER_RESULT_INVALID) {
+        xfer->in_wait = 0;
+        channel_disable(dwc2, &dwc2->channel[ch_id]);   // its halt completes it
+      } else if (--xfer->in_wait == 0) {
+        channel_send_in_token(dwc2, &dwc2->channel[ch_id]);
+      } else {
+        more_isr = true;
+      }
+    }
     if (xfer->allocated && xfer->nak_deferred) {
       xfer->nak_deferred = 0;
       if (xfer->closing) {
@@ -1793,7 +1825,9 @@ bool hcd_edpt_clear_stall(uint8_t rhport, uint8_t dev_addr, uint8_t ep_addr) {
   return ok;
 }
 
+volatile uint32_t tuh_dwc2_irqs = 0;   // P4DOS diag: interrupts taken
 void hcd_int_handler(uint8_t rhport, bool in_isr) {
+  tuh_dwc2_irqs++;
   portENTER_CRITICAL_SAFE(&_hcd_lock);
   int_handler_locked(rhport, in_isr);
   portEXIT_CRITICAL_SAFE(&_hcd_lock);

@@ -4,7 +4,7 @@ Sistema operativo stile MS-DOS per l'Olimex ESP32-P4-PC (ESP-IDF 6.1.1).
 
 | Livello | Dove | Cosa |
 |---|---|---|
-| BIOS + API | flash (`bios/`) | POST, console HDMI CP437 (80×25, 160×45, 160×60, 160×80) + seriale, tastiera USB (IT/US/UK, con Shift/Ctrl/Alt), mouse USB, C: microSD, D: chiavetta USB, Ethernet + server SSH/SFTP/SCP, grafica (PPA), immagini (JPEG hardware, PNG, BMP), suono (ES8311: mixer, WAV/MP3/OGG/FLAC), loader ELF, tabella API, monitor |
+| BIOS + API | flash (`bios/`) | POST, console HDMI CP437 (80×25, 160×45, 160×60, 160×80) + seriale, tastiera USB (IT/US/UK, con Shift/Ctrl/Alt), mouse USB, MIDI USB, C: microSD, D: chiavetta USB, Ethernet + server SSH/SFTP/SCP, grafica (PPA), immagini (JPEG hardware, PNG, BMP), suono (ES8311: mixer, WAV/MP3/OGG/FLAC), loader ELF, tabella API, monitor |
 | Sistema | disco, `\P4DOS\KERNEL.ELF` (`os/`) | interprete dei comandi, `.BAT`, `AUTOEXEC.BAT` |
 | Programmi | disco, `.ELF` (`programs/`) | compilati con l'SDK (`sdk/`) |
 
@@ -123,6 +123,14 @@ un file con `snd_load`). Prestazioni misurate: 320×240 → 960×720 a 60 fps (l
 le API di grafica e suono e compilato sulla scheda: `CC -o BLOCKS.ELF MAIN.C GAME.C DRAW.C SOUND.C`
 (o `IDE BLOCKS.PRJ` e F9), circa 2 s.
 
+## MIDI USB (API 10)
+
+Le tastiere e i controller USB MIDI si collegano a una porta USB (anche dietro l'hub) e il POST
+li elenca nella riga `MIDI:`. I programmi leggono i messaggi con `midi_read` e ne mandano con
+`midi_write`. `MIDI` (`programs/midi`) è un monitor dei messaggi con un sintetizzatore a 16
+voci che suona le note con circa 25 ms di latenza (`snd_stream_queued`); il sorgente si compila
+anche sulla scheda: `CC -o MIDIT.ELF MIDI.C`.
+
 ## Rete e trasferimento file
 
 Ethernet (PHY IP101) con indirizzo da DHCP; `IPCONFIG` nella shell mostra collegamento,
@@ -195,6 +203,7 @@ $PY -I sdk/tools/p4cc.py -o build/EDIT.ELF programs/edit/edit.c
 $PY -I sdk/tools/p4cc.py -o build/FM.ELF programs/fm/fm.c
 $PY -I sdk/tools/p4cc.py -O2 -o build/IDE.ELF programs/ide/ide.c
 $PY -I sdk/tools/p4cc.py -o build/PING.ELF programs/net/ping.c
+$PY -I sdk/tools/p4cc.py -O2 -o build/MIDI.ELF programs/midi/midi.c
 $PY -I sdk/tools/p4cc.py -o build/NSLOOKUP.ELF programs/net/nslookup.c
 $PY -I sdk/tools/p4cc.py -o build/WGET.ELF programs/net/wget.c
 $PY -I sdk/tools/p4cc.py -o build/BLOCKS.ELF programs/blocks/main.c programs/blocks/game.c programs/blocks/draw.c programs/blocks/sound.c

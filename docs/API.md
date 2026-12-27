@@ -1,4 +1,4 @@
-# P4-DOS API (versione 9)
+# P4-DOS API (versione 10)
 
 Riferimento per chi scrive programmi P4-DOS. L'unico header è `sdk/include/p4dos.h`; il BIOS
 passa al programma il puntatore alla tabella, che il crt0 dell'SDK mette in `p4dos_api`.
@@ -15,6 +15,7 @@ Il BIOS è descritto in [BIOS.md](BIOS.md), la shell in [OS.md](OS.md).
 | 7 | mouse: `mouse_mode`, `mouse_get`, `mouse_event`, `mouse_set`, `P4DOS_KEY_MOUSE` |
 | 8 | rete: `net_resolve`, `net_ping`, `net_dns`, socket TCP/UDP `sock_*` |
 | 9 | giochi: `kbd_state` (tasti tenuti premuti), `snd_music_volume`, `snd_pause`; musica e suoni FLAC |
+| 10 | MIDI USB: `midi_info`, `midi_read`, `midi_write`; `snd_stream_queued` |
 
 ## Regole dell'ABI
 
@@ -315,6 +316,7 @@ La musica avviata da un programma finisce con il programma; quella della shell c
 |---|---|
 | `snd_music_volume(v)` | volume della musica di `snd_music`, 0-100 (100 all'inizio, rimesso a 100 alla fine del programma); -1 chiede |
 | `snd_pause(on)` | 1: le voci, gli stream e la musica del programma restano ferme dove sono (la musica riprende dallo stesso punto); 0 le fa ripartire |
+| `snd_stream_queued(st)` (API 10) | i frame dello stream ancora da suonare (l'anello ne tiene 16384, circa 370 ms a 44100 Hz). Un sintetizzatore scrive solo quando ne restano pochi (per esempio meno di 1024, 23 ms) e così i suoni partono subito |
 
 ## Tastiera per i giochi (API 9)
 
@@ -331,6 +333,36 @@ uint8_t k[32];
 p4dos_api->kbd_state(k);
 const int left = k[0x50 >> 3] & (1 << (0x50 & 7));
 ```
+
+## MIDI (API 10)
+
+Il BIOS legge le tastiere e i controller **USB MIDI 1.0** (classe Audio, MIDI streaming),
+anche dietro l'hub: fino a 4 dispositivi, le **porte** 0-3. Non servono driver: basta collegarli,
+anche a programma avviato.
+
+| Funzione | Descrizione |
+|---|---|
+| `midi_info(port, &info)` | 1 e `info` riempito se sulla porta c'è un dispositivo, 0 se no. `p4dos_midi_info_t`: `size`, `vid`, `pid`, `in_cables` (i cavi su cui manda), `out_cables` (quelli che riceve; 0 = niente `midi_write`), `name` (la stringa del prodotto USB) |
+| `midi_read(ev, max)` | i messaggi arrivati, fino a `max`, senza aspettare; restituisce quanti. La prima chiamata di un programma scarta quelli arrivati prima |
+| `midi_write(port, data, len)` | byte MIDI verso il dispositivo (messaggi interi, anche SysEx): restituisce quanti sono stati accodati; `-P4DOS_ENODEV` se la porta è vuota, `-P4DOS_ENOSYS` se il dispositivo non riceve MIDI |
+
+`p4dos_midi_t` (12 byte): `time_ms` (quando è arrivato, l'orologio di `time_us` / 1000),
+`port`, `cable` (il cavo virtuale del dispositivo, 0-15), `len` (byte validi in `msg`, 1-3) e
+`msg[3]`: il byte di stato e i dati. Una SysEx arriva a pezzi di 3 byte al massimo. Come in MIDI,
+un Note On con velocità 0 è un Note Off. L'anello tiene 1024 messaggi: un programma che
+legge ogni millisecondo o ogni frame non ne perde.
+
+```c
+p4dos_midi_t ev[32];
+int n = p4dos_api->midi_read(ev, 32);
+for (int i = 0; i < n; i++)
+	if ((ev[i].msg[0] & 0xF0) == 0x90 && ev[i].msg[2])
+		printf("nota %d velocita' %d\n", ev[i].msg[1], ev[i].msg[2]);
+```
+
+Per suonare le note con poca latenza: uno stream (`snd_stream_open(44100, 1)`) riempito a pezzi
+di 128 frame finché `snd_stream_queued` resta sotto 1024, circa 23 ms (vedi `programs/midi`;
+con 512 ogni tanto lo stream si svuota e si sente un buco).
 
 ## Rete (API 8)
 
@@ -409,5 +441,6 @@ Non c'è TLS (niente HTTPS).
 | `programs/view` | caricamento di immagini, visualizzatore |
 | `programs/crash` | la protezione dei programmi |
 | `programs/mtest` | gli eventi del mouse (MTEST: li stampa, Esc esce) |
+| `programs/midi` | MIDI: monitor dei messaggi USB MIDI e sintetizzatore a 16 voci su uno stream a bassa latenza (`midi_read`, `midi_write`, `snd_stream_queued`); si compila anche sulla scheda con CC |
 | `programs/net` | `PING`, `NSLOOKUP`, `WGET`: nomi, ping e un client HTTP con i socket |
 | `programs/ide` | interfaccia a menu, `exec` con `f_redirect` (cattura dell'output di CC), `con_key_mods`, mouse |

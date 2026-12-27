@@ -14,7 +14,7 @@ Versione: BIOS 0.3, API 6.
 | Flash 16 MB | NVS (0x9000, 24 KB) e BIOS (`factory`, 4 MB) |
 | HDMI 1280×720 (DSI → bridge) | console testo CP437 e grafica, tre frame buffer |
 | USB-C seriale (COM7, 115200) | console speculare (colori ANSI, UTF-8) e tastiera |
-| USB host (TinyUSB, anche dietro hub) | tastiera e mouse HID, chiavetta (D:) |
+| USB host (TinyUSB, anche dietro hub) | tastiera e mouse HID, chiavetta (D:), tastiere e controller USB MIDI |
 | microSD (SDMMC) | disco C: |
 | Ethernet (PHY IP101) | DHCP, NTP, server SSH/SFTP/SCP |
 | ES8311 (jack 3,5 mm) | suono a 44100 Hz stereo |
@@ -30,7 +30,8 @@ Versione: BIOS 0.3, API 6.
 4. Dischi: C: (microSD) montata una volta; D: (chiavetta) collegabile a caldo.
 5. Tastiera USB, impostazioni della tastiera, rete.
 6. Riepilogo (video, suono, tastiera, rete, dischi), eventuale attesa della chiavetta USB; poi
-   la riga `Mouse:` se un mouse USB è collegato (con `, with wheel` se ha la rotella).
+   la riga `Mouse:` se un mouse USB è collegato (con `, with wheel` se ha la rotella) e la riga
+   `MIDI:` con il nome del primo dispositivo USB MIDI (`and others` se sono di più).
 7. Attesa dei tasti di avvio:
 
 | Tasto | Effetto |
@@ -108,6 +109,11 @@ stesso host della chiavetta). Layout UK, IT e US; Caps, Num e Scroll Lock con i 
 regolabile. Codici restituiti: caratteri CP437 da 0x01 a 0xFF oppure 0x100 + scan code PC (frecce,
 F1-F12, ...). Shift, Ctrl e Alt sinistro con i tasti funzione, Ctrl con i tasti di movimento e
 Alt con lettere e cifre danno i codici estesi del BIOS dei PC (tabella in [API.md](API.md)).
+Una tastiera low speed dietro l'hub a volte manda il report di 8 byte in due pezzi (6+2, 5+3) e
+uno dei due si perde: la testa si usa subito (i tasti mancanti valgono su), la coda la completa.
+Una coda vuota arrivata senza testa mentre ci sono tasti premuti è un rilascio con la testa
+persa: i tasti vanno su e i modificatori restano (prima veniva ignorata e il tasto restava giù
+ripetendosi, per esempio Invio fino al tasto successivo). Nel log di Ctrl+\ è la riga `L`.
 Ogni tasto viaggia nella coda con i modificatori premuti (bit 16 e oltre); `con_getkey` restituisce
 il codice e tiene i modificatori per `con_key_mods` (API 6). Dalla seriale i modificatori delle
 sequenze xterm (`ESC [ 1 ; 2 A` = Shift+su, `ESC [ 15 ; 5 ~` = Ctrl+F5) e Esc + lettera (Alt)
@@ -182,6 +188,33 @@ BIOS (riavvia la scheda). La shell non si può fermare.
   dei suoni di un programma (`snd_pause`: il mixer salta le sue voci e i suoi stream, la musica
   aspetta con l'anello pieno) dall'API 9. `kbd.c` tiene lo stato dei tasti USB per `kbd_state`.
 
+## MIDI
+
+`midi.c` usa il driver MIDI host di TinyUSB (`class/midi/midi_host.c`, `CFG_TUH_MIDI 4` in
+`components/tinyusb_host/include/tusb_config.h`). Tutto gira nel task USB (`usb_hid.c`):
+
+- **ingresso**: ogni pacchetto USB-MIDI di 4 byte diventa un `p4dos_midi_t` in un anello di 1024
+  messaggi, con l'ora d'arrivo, la porta e il cavo. La lunghezza viene dal byte di stato (alcuni
+  dispositivi non mettono il CIN giusto); per le SysEx dal CIN. Un anello pieno scarta i nuovi;
+- **uscita**: `midi_write` mette i byte in un anello di 1 KB per porta, e il task USB li passa a
+  `tuh_midi_stream_write` (`midi_poll`, dopo ogni `tuh_task`), perché TinyUSB va chiamato solo
+  dal suo task;
+- **nome**: al collegamento il BIOS chiede la stringa del prodotto (`tuh_descriptor_get_product_string`);
+  finché non arriva il nome è `USB MIDI vid:pid`.
+
+**Driver DWC2** (`hcd_dwc2.c`, modo slave): una tastiera MIDI è Full-Speed dietro l'hub
+High-Speed, quindi il suo endpoint bulk IN si interroga con split transaction; finché non si
+preme un tasto risponde NAK a ogni complete split, e il driver riprovava subito: circa 200000
+interrupt al secondo, che lasciavano senza CPU il BIOS (schermo che lampeggia, suono
+distorto). Dopo 4 NAK di fila un bulk IN con split aspetta 8 SOF (1 ms) prima del token
+successivo (`in_wait`, ripreso in `handle_sof_irq`); con la tastiera collegata gli interrupt
+scendono a circa 17000/s. Ctrl+\ sulla seriale stampa anche gli interrupt USB al secondo, i
+dispositivi collegati e le porte MIDI.
+
+L'anello ha un lettore alla volta: la prima `midi_read` di un programma scarta quello che è
+arrivato prima (le note suonate mentre c'era la shell), e la fine del programma (`midi_proc_end`)
+libera il lettore. Lo stream audio dà `snd_stream_queued` (API 10) per tenere bassa la latenza.
+
 ## Rete
 
 `bios/main/net.c` e il componente `wolfssh_server`. Ethernet con DHCP; con la rete l'orologio
@@ -224,6 +257,7 @@ sftp p4dos@192.168.1.113
 | `console.c`, `font_*.c` | console testo, font |
 | `kbd.c`, `usb_hid.c` | tastiera |
 | `mouse.c` | mouse |
+| `midi.c` | USB MIDI (API 10) |
 | `disk.c`, `sdcard.c`, `dosfs.c` | dischi e servizi file DOS |
 | `loader.c` | loader ELF, processi, protezione |
 | `api.c` | la tabella delle API |
