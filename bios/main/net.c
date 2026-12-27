@@ -14,6 +14,7 @@
 #include "esp_eth_phy.h"
 #include "esp_netif_sntp.h"
 #include <sys/time.h>
+#include "lwip/inet.h"
 #include "ssh_server.h"
 #include "bios.h"
 
@@ -116,6 +117,17 @@ void net_init(void)
 	esp_event_handler_register(ETH_EVENT, ESP_EVENT_ANY_ID, on_eth, NULL);
 	esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, on_ip, NULL);
 	esp_eth_start(s_eth);
+}
+
+uint32_t net_dns_server(int i)
+{
+	esp_netif_dns_info_t dns;
+	if (!s_netif || i < 0 || i > 1 ||
+	    esp_netif_get_dns_info(s_netif, i ? ESP_NETIF_DNS_BACKUP : ESP_NETIF_DNS_MAIN, &dns) != ESP_OK)
+		return 0;
+	if (dns.ip.type != ESP_IPADDR_TYPE_V4)
+		return 0;
+	return ntohl(dns.ip.u_addr.ip4.addr);
 }
 
 int net_info(p4dos_net_info_t *ni)

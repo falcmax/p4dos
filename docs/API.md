@@ -1,4 +1,4 @@
-# P4-DOS API (versione 6)
+# P4-DOS API (versione 8)
 
 Riferimento per chi scrive programmi P4-DOS. L'unico header è `sdk/include/p4dos.h`; il BIOS
 passa al programma il puntatore alla tabella, che il crt0 dell'SDK mette in `p4dos_api`.
@@ -13,6 +13,7 @@ Il BIOS è descritto in [BIOS.md](BIOS.md), la shell in [OS.md](OS.md).
 | 5 | `f_chmod`, `f_utime` (attributi e data dei file) |
 | 6 | `con_key_mods` e codici dei tasti con Shift, Ctrl, Alt |
 | 7 | mouse: `mouse_mode`, `mouse_get`, `mouse_event`, `mouse_set`, `P4DOS_KEY_MOUSE` |
+| 8 | rete: `net_resolve`, `net_ping`, `net_dns`, socket TCP/UDP `sock_*` |
 
 ## Regole dell'ABI
 
@@ -309,6 +310,44 @@ Mixer a 44100 Hz stereo sull'ES8311 (jack). `p4dos_sound_t`: `data` (campioni in
 
 La musica avviata da un programma finisce con il programma; quella della shell continua.
 
+## Rete (API 8)
+
+Gli indirizzi IPv4 sono `uint32_t` con il primo numero nel byte alto: `P4DOS_IP(192, 168, 1, 1)`.
+I socket sono handle ≥ 0 (fino a 8 in tutto); il BIOS chiude quelli rimasti aperti alla fine del
+programma. I tempi sono in ms: 0 non aspetta, -1 aspetta senza limite. Ogni attesa dentro il BIOS
+controlla Ctrl+Break e in quel caso restituisce `-P4DOS_EINTR`, così il programma si può fermare.
+Senza rete (disattivata, senza cavo o senza indirizzo) le funzioni danno `-P4DOS_ENETDOWN`.
+
+| Funzione | Descrizione |
+|---|---|
+| `net_resolve(host, &ip)` | un nome (DNS) o `"a.b.c.d"`; `-P4DOS_ENOHOST` se il nome non esiste |
+| `net_dns(i)` | il server DNS 0 o 1 avuto dal DHCP; 0 se non c'è |
+| `net_ping(ip, seq, bytes, timeout, &r)` | un echo ICMP con `bytes` byte di dati (0-1400); 0 e `p4dos_ping_t` (`ip`, `rtt_us`, `ttl`, `bytes`), o `-P4DOS_ETIMEDOUT`, `-P4DOS_EHOSTUNREACH` |
+| `sock_open(type)`, `sock_close(s)` | `P4DOS_SOCK_TCP` o `P4DOS_SOCK_UDP` |
+| `sock_connect(s, ip, port, timeout)` | TCP: si collega; UDP: fissa il destinatario |
+| `sock_bind(s, port)`, `sock_listen(s, n)`, `sock_accept(s, &ip, &port, timeout)` | server: `accept` restituisce un nuovo socket |
+| `sock_send(s, buf, n)` | manda tutto (attende se serve); restituisce n o un errore |
+| `sock_recv(s, buf, n, timeout)` | i byte arrivati (fino a n); 0 quando l'altro ha chiuso; `-P4DOS_ETIMEDOUT` |
+| `sock_sendto(s, buf, n, ip, port)`, `sock_recvfrom(s, buf, n, &ip, &port, timeout)` | UDP |
+
+```c
+uint32_t ip;
+if (p4dos_api->net_resolve("example.com", &ip) == 0) {
+	int s = p4dos_api->sock_open(P4DOS_SOCK_TCP);
+	if (p4dos_api->sock_connect(s, ip, 80, 5000) == 0) {
+		const char *q = "GET / HTTP/1.0\r\nHost: example.com\r\n\r\n";
+		p4dos_api->sock_send(s, q, strlen(q));
+		char buf[512];
+		int32_t n;
+		while ((n = p4dos_api->sock_recv(s, buf, sizeof(buf), 5000)) > 0)
+			fwrite(buf, 1, n, stdout);
+	}
+	p4dos_api->sock_close(s);
+}
+```
+
+Non c'è TLS (niente HTTPS).
+
 ## Errori
 
 | Codice | Nome | | Codice | Nome |
@@ -323,7 +362,11 @@ La musica avviata da un programma finisce con il programma; quella della shell c
 | 16 | EBUSY | | 88 | ENOSYS |
 | 17 | EEXIST | | 90 | ENOTEMPTY |
 | 18 | EXDEV | | 91 | ENAMETOOLONG |
-| 19 | ENODEV | | | |
+| 19 | ENODEV | | 4 | EINTR (Ctrl+Break) |
+| 98 | EADDRINUSE | | 100 | ENETDOWN |
+| 104 | ECONNRESET | | 107 | ENOTCONN |
+| 110 | ETIMEDOUT | | 111 | ECONNREFUSED |
+| 113 | EHOSTUNREACH | | 120 | ENOHOST (nome non trovato) |
 
 ## Limiti
 
@@ -340,7 +383,9 @@ La musica avviata da un programma finisce con il programma; quella della shell c
 |---|---|
 | `programs/hello` | console, file, memoria |
 | `programs/gfxdemo` | grafica, PPA, modo diretto, suono |
+| `programs/blocks` | un gioco in più sorgenti (`BLOCKS.PRJ`, si compila sulla scheda con CC): surface 640×360 RGB565 scalata dalla PPA, sfondo e tessere fuori schermo copiati con `gfx_blit`, `gfx_text`, `gfx_circle`, riquadro semitrasparente con `gfx_blend`; effetti e musica sintetizzati in `p4dos_sound_t` e suonati con `snd_play` (la musica con `P4DOS_SND_LOOP`) |
 | `programs/view` | caricamento di immagini, visualizzatore |
 | `programs/crash` | la protezione dei programmi |
 | `programs/mtest` | gli eventi del mouse (MTEST: li stampa, Esc esce) |
+| `programs/net` | `PING`, `NSLOOKUP`, `WGET`: nomi, ping e un client HTTP con i socket |
 | `programs/ide` | interfaccia a menu, `exec` con `f_redirect` (cattura dell'output di CC), `con_key_mods`, mouse |

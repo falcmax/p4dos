@@ -194,6 +194,13 @@ default (si cambia nel SETUP). La chiave dell'host e la password stanno nella NV
 - Velocità: circa 1 MB/s verso la SD, 1,4 MB/s in scrittura e 1,6 MB/s in lettura sulla chiavetta.
 - `ls -l` mostra solo i nomi.
 
+API di rete per i programmi (API 8, `bios/main/netapi.c`): DNS con `getaddrinfo` di lwIP, ping
+con un socket raw ICMP, socket TCP/UDP lwIP in una tabella di 8 con il processo proprietario
+(chiusi da `sock_proc_end` alla fine del programma). I socket sono non bloccanti: ogni attesa è
+una `select` a passi di 100 ms che guarda `proc_break_pending()`, perché Ctrl+Break ferma un
+programma solo mentre esegue il suo codice (il loader segna `break_req` prima di provarci).
+Finestra TCP 32 KB: circa 670 KB/s da un server in Inghilterra.
+
 ```
 scp HELLO.ELF p4dos@192.168.1.113:/C/P4DOS/BIN/
 sftp p4dos@192.168.1.113
@@ -220,6 +227,7 @@ sftp p4dos@192.168.1.113
 | `gfx.c`, `img.c` | grafica e immagini |
 | `snd.c`, `snd_dec.c`, `third_party/` | suono e decoder |
 | `net.c`, `components/wolfssh_server` | rete, NTP, SSH |
+| `netapi.c` | DNS, ping e socket per i programmi (API 8) |
 | `setup.c` | SETUP |
 | `monitor.c` | monitor |
 

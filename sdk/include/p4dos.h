@@ -26,8 +26,8 @@ extern "C" {
 #endif
 
 #define P4DOS_API_MAGIC     0x41443450u   /* "P4DA" */
-#define P4DOS_API_VERSION   7   /* 2: net_info, con_mode; 3: graphics, images, sound; 4: f_redirect;
-                                 * 5: f_chmod, f_utime; 6: con_key_mods; 7: mouse */
+#define P4DOS_API_VERSION   8   /* 2: net_info, con_mode; 3: graphics, images, sound; 4: f_redirect;
+                                 * 5: f_chmod, f_utime; 6: con_key_mods; 7: mouse; 8: sockets, ping */
 
 /* ---- ELF note identifying a P4-DOS program (section .note.p4dos) ---- */
 #define P4DOS_NOTE_NAME     "P4DOS"
@@ -129,6 +129,16 @@ enum {
 #define P4DOS_ENOSYS        88
 #define P4DOS_ENOTEMPTY     90
 #define P4DOS_ENAMETOOLONG  91
+/* network (API 8) */
+#define P4DOS_EINTR         4     /* stopped by Ctrl+Break */
+#define P4DOS_EADDRINUSE    98
+#define P4DOS_ENETDOWN      100   /* no network (disabled, no cable or no address yet) */
+#define P4DOS_ECONNRESET    104
+#define P4DOS_ENOTCONN      107
+#define P4DOS_ETIMEDOUT     110
+#define P4DOS_ECONNREFUSED  111
+#define P4DOS_EHOSTUNREACH  113
+#define P4DOS_ENOHOST       120   /* the name was not found (DNS) */
 
 /* ---- open() flags (same values as newlib's) ---- */
 #define P4DOS_O_RDONLY      0x0000
@@ -251,6 +261,21 @@ typedef struct {
 	char mac[18];            /* "aa:bb:cc:dd:ee:ff" */
 	uint32_t ssh_sessions;   /* SSH sessions ended since boot */
 } p4dos_net_info_t;
+
+/* ---- sockets (API 8) ----
+ * IPv4 addresses are uint32_t with the first number in the top byte: P4DOS_IP(192,168,1,1).
+ * Sockets are handles >= 0, closed by the BIOS when the program ends. Timeouts in ms:
+ * 0 = do not wait, -1 = wait for ever (Ctrl+Break still stops the program). */
+#define P4DOS_IP(a, b, c, d) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(d))
+#define P4DOS_SOCK_TCP      1
+#define P4DOS_SOCK_UDP      2
+typedef struct {
+	uint32_t size;           /* sizeof(p4dos_ping_t) */
+	uint32_t ip;             /* who answered */
+	uint32_t rtt_us;         /* round trip time */
+	uint32_t ttl;            /* of the reply */
+	uint32_t bytes;          /* data bytes in the reply */
+} p4dos_ping_t;
 
 /* ---- graphics (API 3) ----
  * The program draws into surfaces (memory pictures) and shows one of them, the screen surface
@@ -487,6 +512,23 @@ typedef struct p4dos_api {
 	int (*mouse_get)(p4dos_mouse_t *m);      /* the state now; returns 1 if a mouse is there */
 	int (*mouse_event)(p4dos_mouse_t *m);    /* the event of the last P4DOS_KEY_MOUSE */
 	void (*mouse_set)(int x, int y);         /* moves the pointer (screen pixels) */
+
+	/* ---- network (API 8): errors are -P4DOS_E* ---- */
+	int (*net_resolve)(const char *host, uint32_t *ip);   /* a name (DNS) or "a.b.c.d" */
+	/* one ICMP echo of `bytes` data bytes (0-1400); 0 and *r filled, or -P4DOS_ETIMEDOUT */
+	int (*net_ping)(uint32_t ip, int seq, int bytes, int timeout_ms, p4dos_ping_t *r);
+	int (*sock_open)(int type);                            /* P4DOS_SOCK_TCP or _UDP */
+	int (*sock_close)(int s);
+	int (*sock_connect)(int s, uint32_t ip, int port, int timeout_ms);
+	int (*sock_bind)(int s, int port);                     /* local port, 0: any */
+	int (*sock_listen)(int s, int backlog);
+	int (*sock_accept)(int s, uint32_t *ip, int *port, int timeout_ms);   /* a new socket */
+	int32_t (*sock_send)(int s, const void *buf, uint32_t n);             /* all of it, or an error */
+	/* bytes received (up to n), 0 when the other side has closed, -P4DOS_ETIMEDOUT */
+	int32_t (*sock_recv)(int s, void *buf, uint32_t n, int timeout_ms);
+	int32_t (*sock_sendto)(int s, const void *buf, uint32_t n, uint32_t ip, int port);
+	int32_t (*sock_recvfrom)(int s, void *buf, uint32_t n, uint32_t *ip, int *port, int timeout_ms);
+	uint32_t (*net_dns)(int i);                            /* DNS server i (0, 1); 0 if none */
 } p4dos_api_t;
 
 #define P4DOS_MODE_80x25    0   /* 16x28 cells: the 8x16 font drawn large */

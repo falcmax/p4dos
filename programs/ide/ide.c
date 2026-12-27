@@ -66,7 +66,8 @@ static int nbuf, cur;
 #define B (bufs[cur])
 
 static int cols, rows, ey0 = 2, eh, my, mh, gw;
-static uint8_t *shadow;
+static uint8_t *shadow;   /* what the screen shows: char, attr per cell */
+static uint8_t *back;     /* what the IDE drew since: flush() sends the cells that differ */
 static char msg[400];
 static int edit_gen, ugroup, gdepth, gseq, typing;
 static int insert_mode = 1;
@@ -94,8 +95,11 @@ static p4dos_mouse_t mev;
 static int dragging, tab_x0[MAXBUF], tab_x1[MAXBUF];
 
 /* a key; for P4DOS_KEY_MOUSE mev has the event */
+static void flush(void);
+
 static int getkey(void)
 {
+	flush();
 	const int k = API->con_getkey();
 	if (k == P4DOS_KEY_MOUSE) {
 		mev.size = sizeof(mev);
@@ -710,7 +714,14 @@ static void layout(void)
 		cols = c;
 		rows = r;
 		free(shadow);
+		free(back);
 		shadow = malloc((size_t)cols * rows * 2);
+		back = malloc((size_t)cols * rows * 2);
+		if (back)
+			for (size_t i = 0; i < (size_t)cols * rows; i++) {
+				back[i * 2] = ' ';
+				back[i * 2 + 1] = A_PLAIN;
+			}
 		redraw_all();
 	}
 	mh = show_msgs ? (rows >= 40 ? 10 : 5) : 0;
@@ -732,24 +743,61 @@ static void put_row(int x0, int y, const char *text, const uint8_t *attr, int n)
 	/* the last cell of the screen is left alone: writing it could scroll */
 	if (y == rows - 1 && x0 + n > cols - 1)
 		n = cols - 1 - x0;
-	uint8_t *sh = shadow + ((size_t)y * cols + x0) * 2;
-	int x = 0;
-	while (x < n) {
-		if (sh[x * 2] == (uint8_t)text[x] && sh[x * 2 + 1] == attr[x]) {
-			x++;
-			continue;
+	if (!back)
+		return;
+	uint8_t *bk = back + ((size_t)y * cols + x0) * 2;
+	for (int x = 0; x < n; x++) {
+		bk[x * 2] = (uint8_t)text[x];
+		bk[x * 2 + 1] = attr[x];
+	}
+}
+
+/* forgets what was drawn and not shown: the screen is about to be the program's */
+static void discard(void)
+{
+	if (shadow && back)
+		memcpy(back, shadow, (size_t)cols * rows * 2);
+}
+
+/* Sends to the screen the cells drawn since the last time that differ from what it shows.
+ * Drawing goes to `back` only, so a box drawn over the editor, cleared and filled again
+ * never shows its intermediate states (no flicker). Called before waiting for a key. */
+static void flush(void)
+{
+	if (!shadow || !back)
+		return;
+	int cx, cy;
+	API->con_getxy(&cx, &cy);
+	const uint8_t ca = API->con_getattr();
+	int moved = 0;
+	char txt[MAXCOLS];
+	for (int y = 0; y < rows; y++) {
+		uint8_t *sh = shadow + (size_t)y * cols * 2, *bk = back + (size_t)y * cols * 2;
+		const int n = y == rows - 1 ? cols - 1 : cols;   /* the last cell could scroll */
+		int x = 0;
+		while (x < n) {
+			if (sh[x * 2] == bk[x * 2] && sh[x * 2 + 1] == bk[x * 2 + 1]) {
+				x++;
+				continue;
+			}
+			const uint8_t a = bk[x * 2 + 1];
+			int e = x;
+			while (e < n && bk[e * 2 + 1] == a && (sh[e * 2] != bk[e * 2] || sh[e * 2 + 1] != a)) {
+				txt[e - x] = (char)bk[e * 2];
+				sh[e * 2] = bk[e * 2];
+				sh[e * 2 + 1] = a;
+				e++;
+			}
+			API->con_gotoxy(x, y);
+			API->con_setattr(a);
+			API->con_write(txt, e - x);
+			moved = 1;
+			x = e;
 		}
-		int e = x;
-		while (e < n && attr[e] == attr[x] && (sh[e * 2] != (uint8_t)text[e] || sh[e * 2 + 1] != attr[e]))
-			e++;
-		API->con_gotoxy(x0 + x, y);
-		API->con_setattr(attr[x]);
-		API->con_write(text + x, e - x);
-		for (int k = x; k < e; k++) {
-			sh[k * 2] = (uint8_t)text[k];
-			sh[k * 2 + 1] = attr[k];
-		}
-		x = e;
+	}
+	if (moved) {
+		API->con_gotoxy(cx, cy);
+		API->con_setattr(ca);
 	}
 }
 
@@ -1943,6 +1991,7 @@ static int compile(int obj)
 	snprintf(rsp, sizeof(rsp), "@%s", RSP_PATH);
 	char *av[] = { cc_path, rsp, NULL };
 	const uint32_t t0 = API->time_ms();
+	flush();   /* the "compiling" message */
 	const int r = API->exec(cc_path, 2, av);
 	const uint32_t ms = API->time_ms() - t0;
 	if (fd >= 0) {
@@ -2082,6 +2131,7 @@ static void run(void)
 	API->dir_get(0, olddir, sizeof(olddir));
 	API->drv_set(bd.dir[0]);
 	API->dir_set(bd.dir);
+	discard();
 	API->con_setattr(P4DOS_ATTR(P4DOS_LIGHTGRAY, P4DOS_BLACK));
 	API->con_clear();
 	API->con_cursor(1);
@@ -2102,6 +2152,7 @@ static void run(void)
 
 static void dos_shell(void)
 {
+	discard();
 	API->con_setattr(P4DOS_ATTR(P4DOS_LIGHTGRAY, P4DOS_BLACK));
 	API->con_clear();
 	API->con_cursor(1);

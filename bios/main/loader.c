@@ -127,6 +127,7 @@ struct proc {
 	int exit_code;
 	uint32_t stack_size;
 	volatile uint8_t faulted;   /* 1 exception, 2 stopped by Ctrl+Break */
+	volatile bool break_req;    /* Ctrl+Break asked: waits inside the BIOS give up */
 	uint32_t fault_cause, fault_pc, fault_tval, fault_ra;
 	alloc_hdr_t allocs;   /* list head */
 	char name[16];
@@ -565,6 +566,7 @@ static void break_task(void *arg)
 		if (!p || !p->task || !p->parent)
 			continue;   /* the command interpreter itself (started by the BIOS) is not stopped */
 		/* up to 2 s: catch it in its own code, not inside a BIOS call */
+		p->break_req = true;
 		bool done = false;
 		for (int i = 0; i < 200 && !done && s_fg == p && !p->faulted; i++) {
 			vTaskSuspend(p->task);
@@ -578,9 +580,17 @@ static void break_task(void *arg)
 			if (!done)
 				vTaskDelay(pdMS_TO_TICKS(10));
 		}
-		if (!done && s_fg == p && !p->faulted)
+		if (!done && s_fg == p && !p->faulted) {
+			p->break_req = false;
 			con_puts("\n^Break - the program is waiting inside the BIOS; press a key or try again\n");
+		}
 	}
+}
+
+bool proc_break_pending(void)
+{
+	const proc_t *p = proc_current();
+	return p && p->break_req;
 }
 
 void proc_break(void)
@@ -756,6 +766,7 @@ out:
 	/* graphics and sound first: voices may be playing the program's memory */
 	gfx_proc_end(p);
 	snd_proc_end(p);
+	sock_proc_end(p);
 	free_all(p);
 	dosfs_close_owned(p);
 	if (p->done) vSemaphoreDelete(p->done);

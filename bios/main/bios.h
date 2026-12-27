@@ -142,6 +142,8 @@ int proc_set_std(int i, int fd);            /* returns the previous one */
 int proc_exec(const char *path, int argc, char **argv);
 void proc_exit(int code) __attribute__((noreturn));
 void proc_break(void);                      /* Ctrl+Break: stop the program in the foreground */
+bool proc_break_pending(void);              /* the current program was asked to stop: BIOS waits return */
+void sock_proc_end(proc_t *p);              /* netapi.c: close the program's sockets */
 void *proc_alloc(uint32_t size);
 void proc_free(void *p);
 void *proc_realloc(void *p, uint32_t size);
@@ -153,6 +155,21 @@ int env_list(int index, char *buf, uint32_t max);
 void net_init(void);                        /* if enabled in Setup; returns at once */
 int net_info(p4dos_net_info_t *info);
 bool net_time_synced(time_t *when);         /* clock set by NTP, and when */
+uint32_t net_dns_server(int i);             /* DNS server 0 or 1 (P4DOS_IP order), 0 if none */
+
+/* ---- netapi.c: names, ping, sockets for programs (API 8) ---- */
+int netapi_resolve(const char *host, uint32_t *ip);
+int netapi_ping(uint32_t ip, int seq, int bytes, int timeout_ms, p4dos_ping_t *r);
+int netapi_open(int type);
+int netapi_close(int s);
+int netapi_connect(int s, uint32_t ip, int port, int timeout_ms);
+int netapi_bind(int s, int port);
+int netapi_listen(int s, int backlog);
+int netapi_accept(int s, uint32_t *ip, int *port, int timeout_ms);
+int32_t netapi_send(int s, const void *buf, uint32_t n);
+int32_t netapi_recv(int s, void *buf, uint32_t n, int timeout_ms);
+int32_t netapi_sendto(int s, const void *buf, uint32_t n, uint32_t ip, int port);
+int32_t netapi_recvfrom(int s, void *buf, uint32_t n, uint32_t *ip, int *port, int timeout_ms);
 
 /* ---- gfx.c: graphics (API 3) ---- */
 void gfx_init(void);

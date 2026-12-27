@@ -119,6 +119,10 @@ Programmi: `VIEW file|*.JPG ...` (visualizzatore: Spazio/frecce, Home, I, Esc) e
 un file con `snd_load`). Prestazioni misurate: 320×240 → 960×720 a 60 fps (la PPA impiega
 11-12 ms per frame), JPEG 1920×1080 decodificato in circa 100 ms.
 
+`BLOCKS` (`programs/blocks`) è un gioco a blocchi che cadono scritto come progetto di prova per
+le API di grafica e suono e compilato sulla scheda: `CC -o BLOCKS.ELF MAIN.C GAME.C DRAW.C SOUND.C`
+(o `IDE BLOCKS.PRJ` e F9), circa 2 s.
+
 ## Rete e trasferimento file
 
 Ethernet (PHY IP101) con indirizzo da DHCP; `IPCONFIG` nella shell mostra collegamento,
@@ -139,7 +143,9 @@ Con la rete attiva l'orologio si regola da `pool.ntp.org` (NTP) all'avvio e poi 
 l'orologio conta in UTC e il fuso orario del SETUP (ora legale compresa) dà l'ora locale di
 `DATE`, `TIME` e delle date dei file.
 
-Un programma legge lo stato della rete con `p4dos_api->net_info` (API versione 2).
+Un programma legge lo stato della rete con `p4dos_api->net_info` (API versione 2) e usa la rete
+con l'API 8: `net_resolve`, `net_ping` e socket TCP/UDP (`sock_*`). Programmi: `PING host`,
+`NSLOOKUP nome`, `WGET http://...` (HTTP, niente HTTPS).
 
 ## Formato dei programmi
 
@@ -188,6 +194,10 @@ $PY -I sdk/tools/p4cc.py -o build/VIEW.ELF programs/view/view.c
 $PY -I sdk/tools/p4cc.py -o build/EDIT.ELF programs/edit/edit.c
 $PY -I sdk/tools/p4cc.py -o build/FM.ELF programs/fm/fm.c
 $PY -I sdk/tools/p4cc.py -O2 -o build/IDE.ELF programs/ide/ide.c
+$PY -I sdk/tools/p4cc.py -o build/PING.ELF programs/net/ping.c
+$PY -I sdk/tools/p4cc.py -o build/NSLOOKUP.ELF programs/net/nslookup.c
+$PY -I sdk/tools/p4cc.py -o build/WGET.ELF programs/net/wget.c
+$PY -I sdk/tools/p4cc.py -o build/BLOCKS.ELF programs/blocks/main.c programs/blocks/game.c programs/blocks/draw.c programs/blocks/sound.c
 ```
 
 Installazione sulla SD dalla seriale (resetta la scheda, entra nel monitor, verifica il CRC):

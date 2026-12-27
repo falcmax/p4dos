@@ -93,6 +93,15 @@ const char *dosfs_strerror(int err)
 	case P4DOS_ENOSYS: return "Function not supported";
 	case P4DOS_ENOTEMPTY: return "Directory not empty";
 	case P4DOS_ENAMETOOLONG: return "Path too long";
+	case P4DOS_EINTR: return "Interrupted";
+	case P4DOS_EADDRINUSE: return "Address in use";
+	case P4DOS_ENETDOWN: return "Network not available";
+	case P4DOS_ECONNRESET: return "Connection reset";
+	case P4DOS_ENOTCONN: return "Not connected";
+	case P4DOS_ETIMEDOUT: return "Timed out";
+	case P4DOS_ECONNREFUSED: return "Connection refused";
+	case P4DOS_EHOSTUNREACH: return "Host unreachable";
+	case P4DOS_ENOHOST: return "Host not found";
 	default: return "Unknown error";
 	}
 }

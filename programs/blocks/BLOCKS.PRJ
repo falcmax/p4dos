@@ -1,0 +1,6 @@
+; BLOCKS.PRJ - falling-blocks puzzle, a demo of the graphics and sound APIs
+main.c
+game.c
+draw.c
+sound.c
+-o BLOCKS.ELF

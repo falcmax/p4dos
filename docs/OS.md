@@ -159,6 +159,10 @@ Programmi esterni nel repository (`programs/`, da copiare in `\P4DOS\BIN`):
 |---|---|
 | `HELLO` | programma di esempio: argomenti, file, memoria |
 | `GFXDEMO [1-6] [file]` | demo di grafica e suono (primitive, sprite, plasma, PPA, modo diretto, suono) |
+| `PING host [-n n] [-l byte] [-w ms] [-t]` | echo ICMP come in Windows (4 volte, 32 byte; `-t` fino a Esc o Ctrl+C) con le statistiche |
+| `NSLOOKUP nome ...` | il server DNS e l'indirizzo IPv4 di ogni nome |
+| `WGET url [-O file]` | scarica un file via HTTP (segue i redirect; `-O -` lo mostra a schermo; niente HTTPS); avanzamento in KB e KB/s |
+| `BLOCKS` | gioco a blocchi che cadono (frecce, Su/X e Z ruotano, Spazio fa cadere, C tiene da parte, P pausa, M musica, Esc esce); il record in `BLOCKS.HI` accanto al programma; un file `MUSIC.MP3`, `.OGG` o `.WAV` nella stessa cartella sostituisce la musica sintetizzata (suonato con `snd_music`) |
 | `VIEW file\|*.JPG ...` | visualizzatore di immagini JPEG/PNG/BMP (Spazio/frecce, Home, I informazioni, Esc) |
 | `CRASH NULL\|READ\|ILL\|JUMP\|STACK\|LOOP` | prova la protezione dei programmi |
 | `EDIT [file]` | editor di testo a tutto schermo (vedi sotto) |
@@ -334,6 +338,9 @@ util.c
 -o PROVA.ELF
 -DDEBUG=1
 ```
+
+L'IDE disegna in un buffer e manda allo schermo solo le celle cambiate, una volta prima di
+attendere un tasto: menu e finestre non sfarfallano mentre si ridisegnano o si muove il mouse.
 
 L'IDE scrive `C:\P4DOS\IDE.RSP` (gli argomenti per CC) e `C:\P4DOS\IDE.LOG` (il suo output, letto
 nei messaggi); le opzioni e i file aperti, con la posizione del cursore, sono in `C:\P4DOS\IDE.INI`.
