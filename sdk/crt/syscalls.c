@@ -3,6 +3,7 @@
  * (malloc and friends go to the BIOS, which frees what a program leaves behind).
  */
 #include <errno.h>
+#include <fcntl.h>
 #include <string.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -89,6 +90,19 @@ int _stat(const char *path, struct stat *st)
 	return r;
 }
 
+
+/* fdopen() asks for the mode; files have no descriptor flags */
+int _fcntl(int fd, int cmd, int arg)
+{
+	(void)arg;
+	if (fd < 0)
+		return ret(-EBADF);
+	switch (cmd) {
+	case F_GETFL: return O_RDWR;
+	case F_SETFL: case F_GETFD: case F_SETFD: return 0;
+	default: errno = ENOSYS; return -1;
+	}
+}
 
 int _getpid(void) { return 1; }
 int _kill(int pid, int sig) { (void)pid; (void)sig; errno = ENOSYS; return -1; }

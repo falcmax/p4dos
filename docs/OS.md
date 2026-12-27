@@ -247,6 +247,36 @@ interni, redirezione e pipe, ed esce con il suo ERRORLEVEL, senza CONFIG.SYS né
 Con un solo argomento tra virgolette (`KERNEL /C "DIR /W"`) la riga è presa così com'è. Serve ai
 programmi che devono usare i comandi della shell, come FM.
 
+### CC (compilatore C)
+
+`CC` è TinyCC 0.9.28 (port RV32 di russross/tinycc) adattato a P4-DOS: compila e collega i
+programmi C direttamente sulla scheda, senza PC. Gli header (newlib, `p4dos.h`) sono in
+`C:\P4DOS\TCC\INCLUDE`, crt0, syscalls e librerie (`libc.a`, `libm.a`, `libgcc.a` della newlib-nano
+dell'SDK) in `C:\P4DOS\TCC\LIB`.
+
+```
+CC HELLO.C                       compila e collega: HELLO.ELF
+CC -o PROVA.ELF A.C B.C -lm      più sorgenti, nome dell'eseguibile
+CC -c A.C                        solo l'oggetto A.O (anche oggetti fatti con GCC)
+CC -DDEBUG=1 -I INC -O2 X.C      definizioni, cartelle di include
+CC @FILE.RSP                     opzioni lette da un file
+CC -v                            versione
+```
+
+Gli eseguibili hanno lo stesso formato di quelli di `p4cc.py` (ET_EXEC all'indirizzo 0 con le sole
+rilocazioni assolute in `.rela.p4dos`) e usano le stesse API; `P4DOS_PROGRAM()` vale anche qui.
+ABI `ilp32f` come GCC: i `float` usano l'FPU, i `double` le routine di `libgcc` (come GCC), il
+`long double` è a 128 bit. Oggetti di TCC e di GCC si possono collegare insieme.
+
+Tempi indicativi: `HELLO.C` 1,2 s, FM (2000 righe) 1,4 s, TCC stesso (`tcc.c`, 40 000 righe)
+4,5 s. Il codice è più lento di GCC `-Os` (cicli interi circa 4 volte, `double` simile) ma più
+piccolo. CC si compila da solo: `CC -DONE_SOURCE=1 -I. -o CC2.ELF TCC.C HOST.C` dà un compilatore
+identico al successivo passaggio.
+
+Limiti: nessuna ottimizzazione; niente `__atomic_*` né `<sys/mman.h>`; `printf` della nano senza
+`%lld`; un programma con molte variabili locali può superare i 32 KB di stack predefiniti
+(aumentarli con `P4DOS_PROGRAM`).
+
 ### File batch
 
 - Una riga per comando; righe vuote ed etichette (`:nome`) sono saltate.
@@ -368,5 +398,9 @@ $PY -I sdk/tools/p4cc.py -o build/KERNEL.ELF os/kernel.c
 scp build/KERNEL.ELF p4dos@192.168.1.113:/C/P4DOS/KERNEL.ELF
 ```
 
-Il nuovo sistema parte al riavvio successivo (`REBOOT`). Senza rete:
+Il nuovo sistema parte al riavvio successivo (`REBOOT`).
+
+Il compilatore `CC` vive nel repository `tinycc-rv32` (branch `p4dos`, cartella `p4dos/`):
+`sh p4dos/build.sh` compila `build/CC.ELF` con `p4cc.py` e prepara in `build/sd/P4DOS/TCC` gli
+header e le librerie da copiare in `C:\P4DOS\TCC` (`build/sd/upload.txt` è il batch per `sftp`). Senza rete:
 `$PY -I tools/p4upload.py COM7 build/KERNEL.ELF 'C:\P4DOS\KERNEL.ELF' --boot`.

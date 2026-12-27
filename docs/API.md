@@ -60,6 +60,9 @@ Opzioni di `p4cc.py`: più sorgenti, `-I dir`, `-D NOME=1`, `-O livello` (defaul
 `-v`. Usa il compilatore RISC-V di ESP-IDF (`rv32imafc`, `ilp32f`), collega all'indirizzo 0 con
 `--emit-relocs` e lo script `sdk/ld/p4dos.ld`.
 
+Sulla scheda lo stesso programma si compila con `CC HELLO.C` (TinyCC, vedi [OS.md](OS.md)):
+stesso formato, stesse API, stesse librerie.
+
 Ingresso: il loader chiama `_start(api, argc, argv)` del crt0, che chiama `main()`; il valore di
 ritorno (o `exit()`) è il codice di uscita, restituito a chi l'ha lanciato con `exec`. `argv[0]` è il
 percorso completo del programma.
@@ -289,6 +292,8 @@ La musica avviata da un programma finisce con il programma; quella della shell c
 - I programmi girano in modalità macchina: una scrittura errata nella RAM del BIOS non viene
   intercettata.
 - newlib-nano: `printf` senza `%lld`/`%llu`.
+- `fcntl()` gestisce solo `F_GETFL`/`F_SETFL`/`F_GETFD`/`F_SETFD` (basta a `fdopen`).
+- `exit()` e il ritorno da `main()` eseguono `atexit` e i distruttori (`.fini_array`).
 - Un solo programma in primo piano alla volta (le chiamate `exec` annidate sono permesse).
 
 ## Esempi nel repository

@@ -17,6 +17,7 @@ p4dos_default_note = { 6, sizeof(p4dos_prog_note_t), P4DOS_NOTE_TYPE, P4DOS_NOTE
 
 extern int main(int argc, char **argv);
 extern void __libc_init_array(void);
+extern void __libc_fini_array(void);
 
 __attribute__((weak)) void _init(void) {}
 __attribute__((weak)) void _fini(void) {}
@@ -30,6 +31,7 @@ int _start(const p4dos_api_t *api, int argc, char **argv)
 	/* stdout unbuffered: text reaches the console before a following con_setattr() or
 	 * con_gotoxy() (newlib still makes one write per printf) */
 	setvbuf(stdout, NULL, _IONBF, 0);
+	atexit(__libc_fini_array);   /* destructors and .fini_array at exit() */
 	__libc_init_array();
 	exit(main(argc, argv));
 }

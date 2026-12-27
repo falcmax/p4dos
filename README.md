@@ -27,6 +27,7 @@ file a due pannelli con copia, spostamento, cancellazione, visualizzatore e riga
 ```
 \P4DOS\KERNEL.ELF     sistema
 \P4DOS\BIN\*.ELF      comandi esterni (nel PATH)
+\P4DOS\TCC\          header e librerie del compilatore CC
 \CONFIG.SYS           letto all'avvio, prima di AUTOEXEC.BAT
 \AUTOEXEC.BAT         eseguito all'avvio
 ```
@@ -193,6 +194,9 @@ $PY -I tools/p4upload.py COM7 build/KERNEL.ELF 'C:\P4DOS\KERNEL.ELF' build/HELLO
 ```
 
 In alternativa si copiano i file sulla SD o sulla chiavetta dal PC.
+
+Sulla scheda stessa si compila con `CC` (TinyCC per P4-DOS, repository `tinycc-rv32` branch
+`p4dos`): `CC HELLO.C` produce `HELLO.ELF`. Vedi [docs/OS.md](docs/OS.md).
 
 ## Limiti
 
