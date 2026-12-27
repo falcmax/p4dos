@@ -14,7 +14,7 @@ Versione: BIOS 0.3, API 6.
 | Flash 16 MB | NVS (0x9000, 24 KB) e BIOS (`factory`, 4 MB) |
 | HDMI 1280×720 (DSI → bridge) | console testo CP437 e grafica, tre frame buffer |
 | USB-C seriale (COM7, 115200) | console speculare (colori ANSI, UTF-8) e tastiera |
-| USB host (TinyUSB, anche dietro hub) | tastiera HID e chiavetta (D:) |
+| USB host (TinyUSB, anche dietro hub) | tastiera e mouse HID, chiavetta (D:) |
 | microSD (SDMMC) | disco C: |
 | Ethernet (PHY IP101) | DHCP, NTP, server SSH/SFTP/SCP |
 | ES8311 (jack 3,5 mm) | suono a 44100 Hz stereo |
@@ -29,7 +29,8 @@ Versione: BIOS 0.3, API 6.
 3. File system DOS, grafica, immagini, suono, loader.
 4. Dischi: C: (microSD) montata una volta; D: (chiavetta) collegabile a caldo.
 5. Tastiera USB, impostazioni della tastiera, rete.
-6. Riepilogo (video, suono, tastiera, rete, dischi), eventuale attesa della chiavetta USB.
+6. Riepilogo (video, suono, tastiera, rete, dischi), eventuale attesa della chiavetta USB; poi
+   la riga `Mouse:` se un mouse USB è collegato (con `, with wheel` se ha la rotella).
 7. Attesa dei tasti di avvio:
 
 | Tasto | Effetto |
@@ -111,6 +112,19 @@ Ogni tasto viaggia nella coda con i modificatori premuti (bit 16 e oltre); `con_
 il codice e tiene i modificatori per `con_key_mods` (API 6). Dalla seriale i modificatori delle
 sequenze xterm (`ESC [ 1 ; 2 A` = Shift+su, `ESC [ 15 ; 5 ~` = Ctrl+F5) e Esc + lettera (Alt)
 vengono tradotti allo stesso modo.
+
+Mouse (`mouse.c`): il report di boot di molti mouse non ha la rotella, quindi al collegamento
+`usb_hid.c` legge il report descriptor (posizione di X, Y, rotella e pulsanti 1-3, con o senza
+report ID) e passa il mouse in report protocol (SET_PROTOCOL); se il descrittore non si legge
+resta in boot protocol (pulsanti e spostamento). Il parser `libusbhid` è corretto per gli usage
+in lista (prima un OR li mescolava: Wheel dopo Y diventava Hat switch). Ctrl+\ sulla seriale
+mostra per ogni slot HID anche `layout`, `report` e la posizione della rotella. Il puntatore si muove in pixel sullo schermo
+1280x720: metà velocità per i movimenti lenti (precisi sulle celle 16x28 del testo), fino a 1,5x
+per quelli veloci, con il resto frazionario tenuto per il report seguente; in modo testo la console disegna la cella sotto il
+puntatore in colori invertiti, se il programma lo chiede. Gli eventi entrano nella coda dei tasti
+come `P4DOS_KEY_MOUSE` (API 7, vedi [API.md](API.md)); i movimenti sono uniti in uno solo; il
+doppio clic è riconosciuto dal BIOS. `exec` salva e ripristina l'impostazione del mouse di chi
+lancia il programma.
 
 Tasti speciali: Ctrl+Alt+Canc riavvia; **Ctrl+Break** ferma il programma in primo piano (dalla
 seriale: Ctrl+C tre volte entro un secondo); Stamp salva lo schermo.
@@ -199,6 +213,7 @@ sftp p4dos@192.168.1.113
 | `main.c` | POST, ordine di avvio |
 | `console.c`, `font_*.c` | console testo, font |
 | `kbd.c`, `usb_hid.c` | tastiera |
+| `mouse.c` | mouse |
 | `disk.c`, `sdcard.c`, `dosfs.c` | dischi e servizi file DOS |
 | `loader.c` | loader ELF, processi, protezione |
 | `api.c` | la tabella delle API |

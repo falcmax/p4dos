@@ -26,8 +26,8 @@ extern "C" {
 #endif
 
 #define P4DOS_API_MAGIC     0x41443450u   /* "P4DA" */
-#define P4DOS_API_VERSION   6   /* 2: net_info, con_mode; 3: graphics, images, sound; 4: f_redirect;
-                                 * 5: f_chmod, f_utime; 6: con_key_mods */
+#define P4DOS_API_VERSION   7   /* 2: net_info, con_mode; 3: graphics, images, sound; 4: f_redirect;
+                                 * 5: f_chmod, f_utime; 6: con_key_mods; 7: mouse */
 
 /* ---- ELF note identifying a P4-DOS program (section .note.p4dos) ---- */
 #define P4DOS_NOTE_NAME     "P4DOS"
@@ -98,6 +98,9 @@ enum {
 #define P4DOS_KEY_CTRL_DEL   0x193
 #define P4DOS_KEY_CTRL_TAB   0x194
 
+/* con_getkey() gives this when mouse events are on (mouse_mode, API 7): mouse_event() tells what */
+#define P4DOS_KEY_MOUSE      0x1E0
+
 /* con_key_mods() bits (API 6): the modifiers held with the last key con_getkey returned */
 #define P4DOS_MOD_SHIFT     0x01
 #define P4DOS_MOD_CTRL      0x02
@@ -159,6 +162,36 @@ typedef struct {
 	uint64_t file_size;
 	int64_t mtime;           /* seconds since 1970 (local time) */
 } p4dos_stat_t;
+
+/* mouse_mode() flags (API 7) */
+#define P4DOS_MOUSE_BUTTONS 0x01     /* button presses, releases and the wheel as events */
+#define P4DOS_MOUSE_MOVE    0x02     /* an event when the pointer reaches another text cell */
+#define P4DOS_MOUSE_PIXEL   0x04     /* an event at every movement (graphics) */
+#define P4DOS_MOUSE_CURSOR  0x08     /* show the pointer in text mode (the cell in reverse colours) */
+
+/* p4dos_mouse_t.type */
+#define P4DOS_MOUSE_EV_DOWN  1
+#define P4DOS_MOUSE_EV_UP    2
+#define P4DOS_MOUSE_EV_MOVE  3
+#define P4DOS_MOUSE_EV_WHEEL 4
+
+/* p4dos_mouse_t.buttons / .button */
+#define P4DOS_MOUSE_LEFT    1
+#define P4DOS_MOUSE_RIGHT   2
+#define P4DOS_MOUSE_MIDDLE  4
+
+typedef struct {
+	uint32_t size;           /* sizeof(p4dos_mouse_t) */
+	uint32_t type;           /* P4DOS_MOUSE_EV_* (mouse_event), 0 for mouse_get */
+	int32_t x, y;            /* screen pixels, 0-1279 and 0-719 */
+	int32_t col, row;        /* the text cell under the pointer */
+	uint32_t buttons;        /* held now: P4DOS_MOUSE_LEFT | RIGHT | MIDDLE */
+	uint32_t button;         /* DOWN/UP: the button */
+	int32_t wheel;           /* WHEEL: steps, > 0 away from the user (scroll up) */
+	uint32_t clicks;         /* DOWN: 2 for a double click */
+	uint32_t mods;           /* P4DOS_MOD_* held */
+	uint32_t present;        /* a mouse is connected */
+} p4dos_mouse_t;
 
 typedef struct {
 	uint32_t size;           /* sizeof(p4dos_dirent_t) */
@@ -445,6 +478,15 @@ typedef struct p4dos_api {
 	/* ---- keyboard modifiers (API 6) ---- */
 	/* P4DOS_MOD_* held with the last key con_getkey returned (0 for keys from the serial port) */
 	uint32_t (*con_key_mods)(void);
+
+	/* ---- mouse (API 7) ---- */
+	/* P4DOS_MOUSE_* flags: which events come as P4DOS_KEY_MOUSE and whether the text-mode
+	 * pointer is shown. Returns the previous flags. A program starts with 0 (nothing), and
+	 * its parent gets its own setting back when it ends. */
+	uint32_t (*mouse_mode)(uint32_t flags);
+	int (*mouse_get)(p4dos_mouse_t *m);      /* the state now; returns 1 if a mouse is there */
+	int (*mouse_event)(p4dos_mouse_t *m);    /* the event of the last P4DOS_KEY_MOUSE */
+	void (*mouse_set)(int x, int y);         /* moves the pointer (screen pixels) */
 } p4dos_api_t;
 
 #define P4DOS_MODE_80x25    0   /* 16x28 cells: the 8x16 font drawn large */

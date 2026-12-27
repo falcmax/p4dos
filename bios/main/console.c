@@ -54,6 +54,7 @@ static SemaphoreHandle_t s_render_lock;   /* the render task against a mode chan
 static int s_x, s_y;
 static uint8_t s_attr = P4DOS_ATTR(P4DOS_LIGHTGRAY, P4DOS_BLACK);
 static volatile bool s_cursor_on = true;
+static volatile int s_mcx = -1, s_mcy = -1;   /* the mouse pointer cell (mouse.c) */
 static uint32_t s_dirty[3];   /* a bit per row */
 static SemaphoreHandle_t s_lock;
 static QueueHandle_t s_keys;
@@ -405,7 +406,36 @@ int con_set_mode(int mode)
 	ser_put(buf, n);
 	con_clear();
 	xSemaphoreGiveRecursive(s_lock);
+	s_mcx = s_mcy = -1;
+	mouse_screen_changed();
 	return 0;
+}
+
+void con_mouse_cursor(int col, int row)
+{
+	const int oc = s_mcx, orow = s_mcy;
+	if (col == oc && row == orow)
+		return;
+	if (row < 0 || col < 0 || row >= ROWS || col >= COLS)
+		col = row = -1;
+	s_mcx = col;
+	s_mcy = row;
+	if (orow >= 0 && orow < ROWS)
+		mark(orow);
+	if (row >= 0)
+		mark(row);
+}
+
+void con_cell_at(int px, int py, int *col, int *row)
+{
+	int c = px / (SCR_W / COLS), r = (py - TOP) / CELL_H;
+	if (py < TOP) r = 0;
+	if (c < 0) c = 0;
+	if (c >= COLS) c = COLS - 1;
+	if (r < 0) r = 0;
+	if (r >= ROWS) r = ROWS - 1;
+	*col = c;
+	*row = r;
 }
 
 void con_cursor(int visible)
@@ -460,10 +490,19 @@ static void render_row(int r, bool show_cursor)
 {
 	uint8_t *base = s_fb + (size_t)(TOP + r * CELL_H) * SCR_W * BPP;
 	const int cur_x = show_cursor ? s_x : -1;
+	const int mouse_x = r == s_mcy ? s_mcx : -1;
 	for (int col = 0; col < COLS; col++) {
 		const uint8_t ch = s_chr[r][col];
 		const uint8_t a = s_att[r][col];
 		const uint8_t *fg = s_pal[a & 15], *bg = s_pal[(a >> 4) & 7];
+		if (col == mouse_x) {
+			/* the mouse pointer: the cell in reverse colours */
+			const uint8_t *t = fg;
+			fg = bg;
+			bg = t;
+			if (fg == bg)
+				fg = s_pal[15];
+		}
 		const bool cur = col == cur_x;
 		if (s_mode == 0) {
 			const uint8_t *glyph = &fontdata_8x16[ch * 16];
@@ -584,7 +623,9 @@ static volatile uint32_t s_key_mods;
 int con_getkey(void)
 {
 	int k;
-	xQueueReceive(s_keys, &k, portMAX_DELAY);
+	do
+		xQueueReceive(s_keys, &k, portMAX_DELAY);
+	while ((k & 0xFFFF) == P4DOS_KEY_MOUSE && !mouse_take());
 	s_key_mods = (uint32_t)k >> 16;
 	return k & 0xFFFF;
 }
@@ -592,8 +633,10 @@ int con_getkey(void)
 int con_getkey_timeout(uint32_t ms)
 {
 	int k;
-	if (xQueueReceive(s_keys, &k, pdMS_TO_TICKS(ms)) != pdTRUE)
-		return -1;
+	do
+		if (xQueueReceive(s_keys, &k, pdMS_TO_TICKS(ms)) != pdTRUE)
+			return -1;
+	while ((k & 0xFFFF) == P4DOS_KEY_MOUSE && !mouse_take());
 	s_key_mods = (uint32_t)k >> 16;
 	return k & 0xFFFF;
 }

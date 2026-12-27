@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <stddef.h>
+#include <string.h>
 
 typedef enum {
 	FIELD_NONE=0,
@@ -300,4 +301,60 @@ void hidev_parse_report(hidev_device_t *dev, uint8_t *report, int report_id) {
 			}
 		}
 	}
+}
+
+static void set_loc(hidev_loc_t *l, const hid_item_t *it)
+{
+	if (l->size)
+		return;   /* first one wins */
+	l->pos = it->pos;
+	l->size = it->report_size > 32 ? 32 : it->report_size;
+	l->is_signed = it->logical_minimum < 0;
+}
+
+int hidev_mouse_layout(const uint8_t *descriptor, int descriptor_len, hidev_mouse_t *m)
+{
+	memset(m, 0, sizeof(*m));
+	report_desc_t rd = hid_use_report_desc((uint8_t *)descriptor, descriptor_len);
+	if (!rd)
+		return 0;
+	int rid = -1;
+	hid_data_t d = hid_start_parse(rd, 1 << hid_input, -1);
+	hid_item_t it;
+	while (hid_get_item(d, &it)) {
+		if (it.kind != hid_input || (it.flags & HIO_CONST))
+			continue;
+		const int page = HID_PAGE(it._usage_page), usage = HID_USAGE(it._usage_page);
+		/* everything must come from the report that carries X */
+		if (rid >= 0 && it.report_ID != rid)
+			continue;
+		if (page == HUP_GENERIC_DESKTOP && usage == HUG_X) {
+			rid = it.report_ID;
+			set_loc(&m->x, &it);
+		} else if (page == HUP_GENERIC_DESKTOP && usage == HUG_Y) {
+			set_loc(&m->y, &it);
+		} else if (page == HUP_GENERIC_DESKTOP && usage == HUG_WHEEL) {
+			set_loc(&m->wheel, &it);
+		} else if (page == HUP_BUTTON && usage >= 1 && usage <= 3) {
+			set_loc(&m->button[usage - 1], &it);
+		}
+	}
+	hid_end_parse(d);
+	m->report_id = rid < 0 ? 0 : rid;
+	return m->x.size && m->y.size;
+}
+
+int32_t hidev_mouse_field(const uint8_t *report, int len, const hidev_loc_t *loc)
+{
+	if (!loc->size || (int)((loc->pos + loc->size + 7) / 8) > len)
+		return 0;
+	uint32_t v = 0;
+	for (int b = 0; b < loc->size; b++) {
+		const uint32_t bit = loc->pos + b;
+		if (report[bit / 8] & (1u << (bit % 8)))
+			v |= 1u << b;
+	}
+	if (loc->is_signed && loc->size < 32 && (v & (1u << (loc->size - 1))))
+		v |= ~0u << loc->size;
+	return (int32_t)v;
 }

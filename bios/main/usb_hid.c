@@ -43,6 +43,9 @@ typedef struct {
 	uint8_t prev_mods;
 	uint8_t prev_buttons;
 	hidev_device_t *dev;      /* report-descriptor parser, for non-boot devices */
+	hidev_mouse_t ml;         /* mouse: report layout from the descriptor */
+	bool has_layout;          /* mouse: ml is valid, SET_PROTOCOL(report) asked */
+	volatile bool report_mode;   /* mouse: the device now sends reports in that layout */
 	volatile bool armed;      /* an IN transfer is queued for the next report */
 	uint8_t part[8];          /* keyboard: a report that arrived in pieces, so far */
 	uint8_t part_len;
@@ -179,6 +182,54 @@ static void mouse_report(hid_slot_t *s, const uint8_t *data, uint16_t len)
 	}
 }
 
+/* Report-protocol mouse report, decoded with the layout of its report descriptor: the
+ * boot report of many mice has no wheel byte. */
+static void mouse_report_desc(hid_slot_t *s, const uint8_t *data, uint16_t len)
+{
+	const hidev_mouse_t *m = &s->ml;
+	if (m->report_id) {
+		if (len < 2 || data[0] != m->report_id)
+			return;   /* another report of the device (keys, consumer...) */
+		data++;
+		len--;
+	}
+	uint8_t b[4];
+	b[0] = 0;
+	for (int i = 0; i < 3; i++)
+		if (hidev_mouse_field(data, len, &m->button[i]))
+			b[0] |= 1 << i;
+	int32_t dx = hidev_mouse_field(data, len, &m->x);
+	int32_t dy = hidev_mouse_field(data, len, &m->y);
+	int32_t w = hidev_mouse_field(data, len, &m->wheel);
+	b[1] = (uint8_t)(dx < -127 ? -127 : dx > 127 ? 127 : dx);
+	b[2] = (uint8_t)(dy < -127 ? -127 : dy > 127 ? 127 : dy);
+	b[3] = (uint8_t)(w < -127 ? -127 : w > 127 ? 127 : w);
+	mouse_report(s, b, 4);
+}
+
+/* number of mice attached; *wheel set if one of them reports a wheel */
+int usb_hid_mice(bool *wheel)
+{
+	int n = 0;
+	*wheel = false;
+	for (int i = 0; i < MAX_HID; i++)
+		if (s_hid[i].kind == HID_KIND_MOUSE) {
+			n++;
+			if (s_hid[i].has_layout && s_hid[i].ml.wheel.size)
+				*wheel = true;
+		}
+	return n;
+}
+
+void tuh_hid_set_protocol_complete_cb(uint8_t dev_addr, uint8_t idx, uint8_t protocol)
+{
+	hid_slot_t *s = slot_find(dev_addr, idx);
+	if (s && s->kind == HID_KIND_MOUSE && s->has_layout) {
+		s->report_mode = (protocol == HID_PROTOCOL_REPORT);
+		ESP_LOGI(TAG, "dev %u HID %u: mouse in %s protocol", dev_addr, idx, s->report_mode ? "report" : "boot");
+	}
+}
+
 static void release_all(hid_slot_t *s)
 {
 	if (s->kind == HID_KIND_KEYBOARD) {
@@ -231,6 +282,14 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t idx, const uint8_t *desc_report,
 	} else if (proto == HID_ITF_PROTOCOL_MOUSE) {
 		s->kind = HID_KIND_MOUSE;
 		ESP_LOGI(TAG, "dev %u HID %u: mouse", dev_addr, idx);
+		mouse_attached();
+		/* boot reports often lack the wheel: switch to report protocol when the
+		 * descriptor tells where X, Y and the rest are */
+		if (desc_report && desc_len && hidev_mouse_layout(desc_report, desc_len, &s->ml)) {
+			s->has_layout = true;
+			if (!tuh_hid_set_protocol(dev_addr, idx, HID_PROTOCOL_REPORT))
+				s->has_layout = false;
+		}
 	} else {
 		/* Not a boot interface: parse reports with its report descriptor. */
 		s->dev = hidev_device_from_descriptor((uint8_t *)desc_report, desc_len, dev_addr, &hidev_cb);
@@ -252,6 +311,8 @@ void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t idx)
 	if (!s)
 		return;
 	release_all(s);
+	if (s->kind == HID_KIND_MOUSE)
+		mouse_detached();
 	/* hidev_device_t has no free function: the leak is bounded by the replug count. */
 	memset(s, 0, sizeof(*s));
 	ESP_LOGI(TAG, "dev %u HID %u: removed", dev_addr, idx);
@@ -303,6 +364,8 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t idx, const uint8_t *re
 	if (s && len > 0) {
 		if (s->kind == HID_KIND_KEYBOARD)
 			keyboard_report(s, report, len);
+		else if (s->kind == HID_KIND_MOUSE && s->report_mode)
+			mouse_report_desc(s, report, len);
 		else if (s->kind == HID_KIND_MOUSE)
 			mouse_report(s, report, len);
 		else if (s->kind == HID_KIND_GENERIC && s->dev)
@@ -476,8 +539,9 @@ void kbdlog_dump(void)
 	con_serial_raw(line, n);
 	for (int i = 0; i < MAX_HID; i++)
 		if (s_hid[i].kind != HID_KIND_NONE) {
-			n = snprintf(line, sizeof(line), "slot %d kind %d addr %u inst %u armed %d\r\n", i, s_hid[i].kind,
-			             s_hid[i].addr, s_hid[i].inst, s_hid[i].armed);
+			n = snprintf(line, sizeof(line), "slot %d kind %d addr %u inst %u armed %d layout %d report %d id %d wheel %u@%u\r\n",
+			             i, s_hid[i].kind, s_hid[i].addr, s_hid[i].inst, s_hid[i].armed, s_hid[i].has_layout,
+			             s_hid[i].report_mode, s_hid[i].ml.report_id, s_hid[i].ml.wheel.size, s_hid[i].ml.wheel.pos);
 			con_serial_raw(line, n);
 		}
 	const uint32_t w = s_log_w;

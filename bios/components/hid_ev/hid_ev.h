@@ -59,3 +59,17 @@ void hidev_parse_report(hidev_device_t *dev, uint8_t *report, int report_id);
 
 
 
+
+/* Layout of a mouse report in report protocol (boot reports have no wheel on many mice). */
+typedef struct {
+	uint16_t pos, size;   /* bit position after the report ID byte; size 0 = absent */
+	uint8_t is_signed;
+} hidev_loc_t;
+typedef struct {
+	int report_id;        /* 0 = the device uses no report IDs */
+	hidev_loc_t x, y, wheel, button[3];
+} hidev_mouse_t;
+/* Finds X, Y, wheel and buttons 1-3 in a report descriptor; false without X and Y. */
+int hidev_mouse_layout(const uint8_t *descriptor, int descriptor_len, hidev_mouse_t *m);
+/* Value of one field of a report (without its report ID byte); 0 when absent or out of range. */
+int32_t hidev_mouse_field(const uint8_t *report, int len, const hidev_loc_t *loc);

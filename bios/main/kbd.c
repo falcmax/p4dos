@@ -277,8 +277,18 @@ static int translate(uint8_t u)
 	return -1;
 }
 
+uint32_t kbd_mods(void)
+{
+	return api_mods(s_mods);
+}
+
 static void key_event(const hid_ev_t *ev)
 {
+	if (ev->type == HIDEV_EVENT_MOUSE_MOTION || ev->type == HIDEV_EVENT_MOUSE_BUTTONDOWN ||
+	    ev->type == HIDEV_EVENT_MOUSE_BUTTONUP || ev->type == HIDEV_EVENT_MOUSE_WHEEL) {
+		mouse_hid_event(ev);
+		return;
+	}
 	if (ev->type != HIDEV_EVENT_KEY_DOWN && ev->type != HIDEV_EVENT_KEY_UP)
 		return;
 	const uint8_t u = ev->key.keycode & 0xFF;

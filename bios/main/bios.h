@@ -41,6 +41,18 @@ void con_serial_echo(bool on);              /* false: screen output not mirrored
 void con_serial_raw(const char *s, int n);  /* serial only, not shown on screen */
 void con_putcells(int x, int y, const char *s, int n, uint8_t attr);   /* no cursor move, no scroll */
 void con_attr_rect(int x, int y, int w, int h, uint8_t attr);          /* recolour, text kept */
+void con_mouse_cursor(int col, int row);   /* the mouse pointer cell in text mode; -1 hides it */
+void con_cell_at(int px, int py, int *col, int *row);   /* screen pixel to text cell */
+
+/* ---- mouse.c ---- */
+uint32_t mouse_mode(uint32_t flags);
+int mouse_get(p4dos_mouse_t *m);
+int mouse_event(p4dos_mouse_t *m);
+void mouse_set(int x, int y);
+bool mouse_take(void);                      /* con_getkey read a P4DOS_KEY_MOUSE */
+void mouse_screen_changed(void);
+void mouse_detached(void);
+int usb_hid_mice(bool *wheel);                /* usb_hid.c: mice attached, any with a wheel */
 struct esp_lcd_panel_t;
 bool con_display(struct esp_lcd_panel_t **panel, uint8_t *fb[3]);   /* for gfx.c */
 void con_gfx_take(void);                    /* graphics mode: the text renderer stops */
@@ -54,6 +66,7 @@ int kbd_mod_key(int k, uint32_t mods);     /* plain key + P4DOS_MOD_* to the PC 
 void kbd_stats(void);
 void kbd_set_typematic(int delay_ms, int period_ms);
 void kbd_set_numlock(bool on);
+uint32_t kbd_mods(void);                    /* P4DOS_MOD_* held now */
 
 /* ---- setup.c: BIOS settings (NVS) and the SETUP screen ---- */
 typedef struct {

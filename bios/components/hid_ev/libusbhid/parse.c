@@ -432,9 +432,10 @@ hid_get_item_raw(hid_data_t s, hid_item_t *h)
 			switch (bTag) {
 			case 0:
 				if (bSize != 4)
-					dval = (dval & mask) | c->_usage_page;
+					dval = (dval & mask) | (c->_usage_page & 0xffff0000);
 
-				c->_usage_page |= dval;
+				/* P4-DOS: keep the page, replace the usage (an OR mixed the usages of a list: Wheel 0x38 after Y 0x31 read as 0x39) */
+				c->_usage_page = (c->_usage_page & 0xffff0000) | (dval & 0xffff);
 
 				/* set last usage, in case of a collection */
 				s->usage_last = dval;
@@ -453,7 +454,7 @@ hid_get_item_raw(hid_data_t s, hid_item_t *h)
 				s->susage |= 1;
 
 				if (bSize != 4)
-					dval = (dval & mask) | c->_usage_page;
+					dval = (dval & mask) | (c->_usage_page & 0xffff0000);
 				c->usage_minimum = dval;
 
 				goto check_set;
@@ -461,7 +462,7 @@ hid_get_item_raw(hid_data_t s, hid_item_t *h)
 				s->susage |= 2;
 
 				if (bSize != 4)
-					dval = (dval & mask) | c->_usage_page;
+					dval = (dval & mask) | (c->_usage_page & 0xffff0000);
 				c->usage_maximum = dval;
 
 			check_set:

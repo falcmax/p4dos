@@ -79,7 +79,14 @@ static int a_time_set(const p4dos_time_t *t)
 	return settimeofday(&tv, NULL) == 0 ? 0 : -P4DOS_EINVAL;
 }
 
-static int a_exec(const char *path, int argc, char **argv) { return proc_exec(path, argc, argv); }
+/* the program run starts without mouse events; its parent gets its own setting back */
+static int a_exec(const char *path, int argc, char **argv)
+{
+	const uint32_t m = mouse_mode(0);
+	const int r = proc_exec(path, argc, argv);
+	mouse_mode(m);
+	return r;
+}
 static void __attribute__((noreturn)) a_exit(int code) { proc_exit(code); }
 
 static void __attribute__((noreturn)) a_reboot(void)
@@ -221,4 +228,8 @@ const p4dos_api_t bios_api = {
 	.f_utime = api_utime,
 
 	.con_key_mods = con_key_mods,
+	.mouse_mode = mouse_mode,
+	.mouse_get = mouse_get,
+	.mouse_event = mouse_event,
+	.mouse_set = mouse_set,
 };

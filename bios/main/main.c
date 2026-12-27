@@ -134,6 +134,9 @@ void app_main(void)
 		disk_wait_usb(setup_usb_wait_ms());
 	}
 	show_drive('D', "USB drive");
+	bool wheel;
+	if (usb_hid_mice(&wheel))
+		con_printf("  Mouse:        USB%s\n", wheel ? ", with wheel" : "");
 
 	con_puts("\n  Press DEL to enter SETUP, ESC for the BIOS monitor, F5/F8 for startup options\r");
 	bool monitor = false, setup = false;

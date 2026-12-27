@@ -7,7 +7,7 @@
  * plays music, views other files), Backspace or Ctrl+PgUp parent folder, Tab other panel,
  * Ins or Shift+arrows select, + / - / * select by mask / unselect / invert, Alt+letter jump
  * to a name, Ctrl+R read again, Ctrl+U swap the panels.
- * F1 help, F2 or Alt+F1/Alt+F2 drive, F3 view, F4 edit (EDIT.ELF), Shift+F4 edit a new file,
+ * F1 help, F2 or Alt+F1/Alt+F2 drive, F3 view, F4 edit (EDIT.ELF; IDE.ELF for C and .PRJ), Shift+F4 edit a new file,
  * F5 copy, F6 move/rename, F7 make folder, F8 delete, F9 sort (or Ctrl+F3 name, Ctrl+F4
  * extension, Ctrl+F5 date, Ctrl+F6 size), F10 quit.
  * Command line: what you type runs in the panel's folder through the shell (KERNEL /C);
@@ -656,9 +656,21 @@ static void box_line(const box_t *b, int row, const char *s, int centre)
 	text(b->x + 3 + (centre ? (iw - l) / 2 : 0), b->y + row, p, b->a, l, 0);
 }
 
+/* mouse (API 7): the event of the last P4DOS_KEY_MOUSE wait_key gave */
+static p4dos_mouse_t fm_mev;
+
+/* a key; P4DOS_KEY_MOUSE only for a button press or the wheel (fm_mev) */
 static int wait_key(void)
 {
-	return API->con_getkey();
+	for (;;) {
+		const int k = API->con_getkey();
+		if (k != P4DOS_KEY_MOUSE)
+			return k;
+		fm_mev.size = sizeof(fm_mev);
+		API->mouse_event(&fm_mev);
+		if (fm_mev.type == P4DOS_MOUSE_EV_DOWN || fm_mev.type == P4DOS_MOUSE_EV_WHEEL)
+			return k;
+	}
 }
 
 /* message lines separated by \n; keys: allowed answers (upper case), "" = any key.
@@ -994,6 +1006,8 @@ static void view_file(const char *path)
 		flush();
 		const int k = wait_key();
 		const int maxtop = total > vr ? total - vr : 0;
+		if (k == P4DOS_KEY_MOUSE && fm_mev.type == P4DOS_MOUSE_EV_WHEEL)
+			top -= fm_mev.wheel * 3;
 		switch (k) {
 		case P4DOS_KEY_ESC: case P4DOS_KEY_F3: case P4DOS_KEY_F10: case 'q': case 'Q':
 			free(ls);
@@ -1678,7 +1692,8 @@ static void edit_file(const char *name)
 {
 	char q[PATHMAX + 2], line[PATHMAX + 16];
 	quote_name(q, sizeof(q), name);
-	snprintf(line, sizeof(line), "EDIT %s", q);
+	/* C sources and projects go to the IDE */
+	snprintf(line, sizeof(line), "%s %s", has_ext(name, "C H CPP HPP CC S PRJ") ? "IDE" : "EDIT", q);
 	run_line(line, 0);
 }
 
@@ -1705,6 +1720,47 @@ static void jump_to(panel_t *p, int letter)
 			return;
 		}
 	}
+}
+
+/* a mouse event in the panels or on the key bar; returns a key to act as, or 0 */
+static int mouse_key(int *open)
+{
+	const p4dos_mouse_t *m = &fm_mev;
+	const int c = m->col, r = m->row, lr = list_rows();
+	*open = 0;
+	if (r == rows - 1 && m->type == P4DOS_MOUSE_EV_DOWN) {
+		const int i = c / (cols / 10);
+		return i < 10 ? P4DOS_KEY_F1 + i : 0;
+	}
+	for (int i = 0; i < 2; i++) {
+		panel_t *p = &P[i];
+		if (c < p->x || c >= p->x + p->w || r >= ph)
+			continue;
+		if (m->type == P4DOS_MOUSE_EV_WHEEL) {
+			p->cur -= m->wheel * 3;
+			if (p->cur >= p->n) p->cur = p->n - 1;
+			if (p->cur < 0) p->cur = 0;
+			return 0;
+		}
+		act = i;
+		const int k = p->top + r - 2;
+		if (r < 2 || r >= 2 + lr || k >= p->n)
+			return 0;
+		p->cur = k;
+		if (m->button == P4DOS_MOUSE_RIGHT) {
+			/* right button: select or deselect, as in Norton Commander */
+			if (!is_up(&p->e[k]))
+				p->e[k].sel = !p->e[k].sel;
+			panel_count(p);
+			return 0;
+		}
+		if (m->button == P4DOS_MOUSE_LEFT && m->clicks >= 2) {
+			*open = 1;
+			return P4DOS_KEY_ENTER;
+		}
+		return 0;
+	}
+	return 0;
 }
 
 static void layout(void)
@@ -1775,12 +1831,20 @@ int main(int argc, char **argv)
 	API->con_setattr(A_PANEL);
 	API->con_clear();
 	forget_screen();
+	if (API->version >= 7)
+		API->mouse_mode(P4DOS_MOUSE_BUTTONS | P4DOS_MOUSE_CURSOR);
 
 	for (;;) {
 		draw();
 		flush();
-		const int k = wait_key();
-		const uint32_t mods = API->con_key_mods();
+		int k = wait_key();
+		int mouse_open = 0;
+		if (k == P4DOS_KEY_MOUSE) {
+			k = mouse_key(&mouse_open);
+			if (!k)
+				continue;
+		}
+		const uint32_t mods = mouse_open ? 0 : API->con_key_mods();
 		panel_t *p = &P[act];
 		ent_t *e = cur_ent(p);
 		const int lr = list_rows();
@@ -1932,7 +1996,7 @@ int main(int argc, char **argv)
 				}
 				continue;
 			}
-			if (cmdlen) {
+			if (cmdlen && !mouse_open) {
 				const int was_exit = !strcasecmp(cmd, "EXIT");
 				exec_cmdline();
 				if (was_exit)
@@ -1982,6 +2046,8 @@ int main(int argc, char **argv)
 		}
 	}
 quit:
+	if (API->version >= 7)
+		API->mouse_mode(0);
 	enter_dir_of(&P[act]);   /* the shell goes on in the active panel's folder */
 	API->con_setattr(old_attr);
 	API->con_clear();

@@ -12,6 +12,7 @@ Il BIOS è descritto in [BIOS.md](BIOS.md), la shell in [OS.md](OS.md).
 | 4 | `f_redirect` (canali standard, redirezione e pipe della shell) |
 | 5 | `f_chmod`, `f_utime` (attributi e data dei file) |
 | 6 | `con_key_mods` e codici dei tasti con Shift, Ctrl, Alt |
+| 7 | mouse: `mouse_mode`, `mouse_get`, `mouse_event`, `mouse_set`, `P4DOS_KEY_MOUSE` |
 
 ## Regole dell'ABI
 
@@ -102,6 +103,43 @@ Shift con frecce, Home, End, PgUp e PgDn dà il tasto normale: per selezionare s
 `con_key_mods() & P4DOS_MOD_SHIFT`. Anche Ctrl+Invio è un Invio con `P4DOS_MOD_CTRL`. Ctrl+lettera
 resta il carattere da 1 a 26. Dalla seriale i modificatori arrivano dalle sequenze xterm
 (`ESC [ 1 ; m X`) ed Esc + lettera vale come Alt+lettera.
+
+### Mouse (API 7)
+
+Il mouse USB muove un puntatore sullo schermo (coordinate in pixel 1280x720). Gli eventi arrivano
+nella stessa coda dei tasti: con `mouse_mode` un programma sceglie quali vuole, e `con_getkey`
+restituisce `P4DOS_KEY_MOUSE` (0x1E0) per ciascuno; `mouse_event` dice quale. Un programma parte
+senza eventi (`mouse_mode(0)`): chi non usa il mouse non vede niente. Alla fine di un programma
+lanciato con `exec` chi l'ha lanciato ritrova la propria impostazione.
+
+| Funzione | Descrizione |
+|---|---|
+| `mouse_mode(flags)` | `P4DOS_MOUSE_BUTTONS` (pressioni, rilasci, rotella), `_MOVE` (quando il puntatore passa a un'altra cella), `_PIXEL` (ogni movimento, per la grafica), `_CURSOR` (mostra il puntatore in modo testo: la cella in colori invertiti); restituisce i flag di prima |
+| `mouse_event(&m)` | l'evento dell'ultimo `P4DOS_KEY_MOUSE` |
+| `mouse_get(&m)` | lo stato adesso; restituisce 1 se c'è un mouse |
+| `mouse_set(x, y)` | sposta il puntatore (pixel) |
+
+`p4dos_mouse_t` (con `size = sizeof`): `type` (`P4DOS_MOUSE_EV_DOWN`, `_UP`, `_MOVE`, `_WHEEL`),
+`x`, `y` (pixel), `col`, `row` (la cella del modo testo), `buttons` (tenuti: `P4DOS_MOUSE_LEFT`,
+`_RIGHT`, `_MIDDLE`), `button` (quello premuto o rilasciato), `wheel` (> 0 lontano
+dall'utente, cioè su), `clicks` (2 per il doppio clic, entro 400 ms nella stessa cella), `mods`
+(`P4DOS_MOD_*` premuti), `present`.
+
+I movimenti non si accumulano: ce n'è al massimo uno in coda, e dà la posizione nel momento in cui
+viene letto.
+
+```c
+p4dos_api->mouse_mode(P4DOS_MOUSE_BUTTONS | P4DOS_MOUSE_CURSOR);
+for (;;) {
+	int k = p4dos_api->con_getkey();
+	if (k == P4DOS_KEY_MOUSE) {
+		p4dos_mouse_t m = { .size = sizeof(m) };
+		p4dos_api->mouse_event(&m);
+		if (m.type == P4DOS_MOUSE_EV_DOWN && m.clicks == 2)
+			apri(m.col, m.row);
+	}
+}
+```
 
 ## File
 
@@ -304,3 +342,5 @@ La musica avviata da un programma finisce con il programma; quella della shell c
 | `programs/gfxdemo` | grafica, PPA, modo diretto, suono |
 | `programs/view` | caricamento di immagini, visualizzatore |
 | `programs/crash` | la protezione dei programmi |
+| `programs/mtest` | gli eventi del mouse (MTEST: li stampa, Esc esce) |
+| `programs/ide` | interfaccia a menu, `exec` con `f_redirect` (cattura dell'output di CC), `con_key_mods`, mouse |

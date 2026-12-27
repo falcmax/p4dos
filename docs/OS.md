@@ -220,7 +220,7 @@ scuro, selezionati in giallo.
 | F1 | aiuto |
 | F2, Alt+F1, Alt+F2 | scelta del disco (pannello attivo, sinistro, destro) |
 | F3 | visualizzatore (testo o esadecimale con F4); su una cartella ne calcola la dimensione |
-| F4 / Shift+F4 | apre il file in `EDIT` / chiede il nome di un file da creare o aprire |
+| F4 / Shift+F4 | apre il file in `EDIT` (i sorgenti C e i `.PRJ` in `IDE`) / chiede il nome di un file da creare o aprire |
 | F5 | copia nella cartella dell'altro pannello (la destinazione si può cambiare); cartelle comprese, con data e attributi |
 | F6 | sposta o rinomina (stesso disco: rinomina; tra C: e D: copia e cancella) |
 | F7 | crea una cartella (anche più livelli: `A\B\C`) |
@@ -229,6 +229,10 @@ scuro, selezionati in giallo.
 | Ctrl+R | rilegge la cartella |
 | Ctrl+U | scambia i pannelli |
 | F10 | esce; la shell resta nella cartella del pannello attivo |
+
+Con il mouse: clic su un file per spostarci il cursore (e sul pannello per renderlo attivo),
+doppio clic come Invio, tasto destro seleziona o deseleziona, la rotella scorre, un clic sulla
+barra in basso preme il tasto funzione.
 
 Le operazioni lavorano sui file selezionati, o sul file sotto il cursore. La finestra di
 avanzamento mostra il file e una barra del totale; Esc chiede se interrompere. Se il file di
@@ -276,6 +280,63 @@ identico al successivo passaggio.
 Limiti: nessuna ottimizzazione; niente `__atomic_*` né `<sys/mman.h>`; `printf` della nano senza
 `%lld`; un programma con molte variabili locali può superare i 32 KB di stack predefiniti
 (aumentarli con `P4DOS_PROGRAM`).
+
+### IDE
+
+Ambiente di sviluppo C a caratteri nello stile di Turbo C (richiede API 6 e `CC`).
+`IDE [file ...] [progetto.PRJ]`; senza argomenti riapre i file della volta precedente.
+
+Schermo: barra dei menu, una linguetta per ogni file aperto (fino a 9, `*` se modificato), il
+testo con i numeri di riga e i colori della sintassi C (parole chiave, commenti, preprocessore,
+stringhe, numeri), la finestra Messaggi (dopo una compilazione con errori o avvisi), la riga di
+stato con riga:colonna e INS/OVR. I menu si aprono con F10 o Alt + la lettera rossa (File, Edit,
+Search, Compile, Run, Options, Window, Help).
+
+| Tasti | Effetto |
+|---|---|
+| frecce, PgUp, PgDn, Home, End | muovono (Home: prima al testo, poi alla colonna 1) |
+| Ctrl+frecce, Ctrl+Home/End | parola per parola, inizio e fine del file; Ctrl+Su/Giù scorrono |
+| Shift + movimento, Ctrl+A | selezionano |
+| Ctrl+X, Ctrl+C, Ctrl+V | taglia, copia, incolla (senza selezione: la riga intera); anche Shift+Del, Ctrl+Ins, Shift+Ins |
+| Ctrl+Z, Ctrl+Shift+Z | annulla, ripristina (senza limite pratico, per comando) |
+| Ctrl+Y, Ctrl+D | cancella, duplica la riga |
+| Tab, Shift+Tab | indenta; con più righe selezionate indenta o toglie un livello a tutte |
+| Invio | mantiene l'indentazione; dopo `{` aggiunge un livello, `}` lo toglie |
+| Ctrl+F, F3 o Ctrl+L, Ctrl+R | cerca, cerca ancora, sostituisci (Y/N/All) |
+| Ctrl+G, Ctrl+] | vai alla riga, parentesi corrispondente |
+| Ctrl+N, Ctrl+O, F2 o Ctrl+S | nuovo, apri (finestra con le cartelle e una maschera, `*.C;*.H;*.PRJ`), salva |
+| Alt+F3 o Ctrl+W, Alt+1..9, Ctrl+Tab | chiude il file, va a un file |
+| F9 | salva tutto e compila con `CC` il file (o il progetto): `NOME.ELF` nella sua cartella |
+| Alt+F9 | compila solo l'oggetto (`-c`) |
+| Ctrl+F9 | compila se serve ed esegue; alla fine *press a key* torna all'IDE |
+| F6, Alt+F8, Alt+F7 | passa ai messaggi e torna; errore successivo, precedente |
+| Invio su un messaggio | apre il file e va alla riga (evidenziata in rosso) |
+| Alt+X o Ctrl+Q | esce (chiede di salvare i file modificati) |
+
+Con il mouse: clic nel testo sposta il cursore, trascinando si seleziona (Shift+clic estende la
+selezione), doppio clic seleziona la parola; la rotella scorre il testo o i messaggi; clic sui menu
+(e sulle voci), sulle linguette dei file, sui tasti della riga di stato, su un messaggio (doppio
+clic va alla riga); nella finestra Apri clic sceglie e doppio clic apre.
+
+Il menu Compile sceglie il progetto e le opzioni di CC; Run gli argomenti del programma; Options
+la tabulazione (2, 4, 8), tab o spazi, l'indentazione automatica, i numeri di riga, maiuscole
+nella ricerca e il modo testo (80x25, 160x45, 160x60, 160x80). File > DOS shell apre la shell
+(`EXIT` torna).
+
+Un progetto è un file di testo `.PRJ` nella cartella dei sorgenti: un sorgente per riga, `-o
+NOME.ELF` per il programma (altrimenti il nome del progetto), le altre righe che iniziano con `-`
+sono opzioni di CC; `;` inizia un commento.
+
+```
+; PROVA.PRJ
+main.c
+util.c
+-o PROVA.ELF
+-DDEBUG=1
+```
+
+L'IDE scrive `C:\P4DOS\IDE.RSP` (gli argomenti per CC) e `C:\P4DOS\IDE.LOG` (il suo output, letto
+nei messaggi); le opzioni e i file aperti, con la posizione del cursore, sono in `C:\P4DOS\IDE.INI`.
 
 ### File batch
 
