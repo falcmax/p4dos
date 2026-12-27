@@ -162,6 +162,7 @@ Programmi esterni nel repository (`programs/`, da copiare in `\P4DOS\BIN`):
 | `VIEW file\|*.JPG ...` | visualizzatore di immagini JPEG/PNG/BMP (Spazio/frecce, Home, I informazioni, Esc) |
 | `CRASH NULL\|READ\|ILL\|JUMP\|STACK\|LOOP` | prova la protezione dei programmi |
 | `EDIT [file]` | editor di testo a tutto schermo (vedi sotto) |
+| `FM [cartella [cartella]]` | P4 Commander, gestore di file a due pannelli (vedi sotto) |
 
 ### EDIT
 
@@ -194,8 +195,57 @@ INS/OVR, riga e colonna; i messaggi e le domande compaiono nella riga in basso.
 
 Il file mantiene il suo fine riga (CR LF o LF; nella riga in basso `(LF)` indica un file Unix);
 un file nuovo usa CR LF. Un `^Z` finale da vecchi programmi DOS viene tolto. Il testo sta in
-PSRAM, quindi la dimensione del file è limitata solo dalla memoria. Non c'è selezione con Shift
-(la tastiera non passa Shift e Ctrl con le frecce ai programmi): si taglia e incolla a righe intere.
+PSRAM, quindi la dimensione del file è limitata solo dalla memoria. Non c'è ancora selezione con
+Shift: si taglia e incolla a righe intere (l'API 6 ora passa Shift ai programmi, vedi
+[API.md](API.md)).
+
+### FM (P4 Commander)
+
+Gestore di file a due pannelli nello stile di Norton Commander e FAR (richiede API 6). Ogni pannello
+mostra una cartella con nome, dimensione e data (con 160 colonne anche l'ora); sotto, il file sotto
+il cursore con dimensione, data e attributi, e lo spazio libero o il totale dei file selezionati.
+In basso la riga di comando e i tasti funzione. La lettera nell'angolo in alto a sinistra è
+l'ordinamento. Cartelle in bianco, programmi (`.ELF`, `.BAT`) in verde, file nascosti in ciano
+scuro, selezionati in giallo.
+
+| Tasti | Effetto |
+|---|---|
+| frecce, PgUp, PgDn, Home, End | muovono il cursore (sinistra e destra di una pagina) |
+| Tab | passa all'altro pannello |
+| Invio | entra nella cartella; esegue `.ELF` e `.BAT`; mostra le immagini con `VIEW`, suona WAV/MP3/OGG con `PLAY`; gli altri file li apre nel visualizzatore |
+| Backspace, Ctrl+PgUp | cartella superiore (Ctrl+PgDn entra) |
+| Ins, Spazio, Shift+frecce | seleziona o deseleziona |
+| `+` / `-` / `*` | seleziona con una maschera (`*.TXT`) / deseleziona / inverte la selezione dei file |
+| Alt+lettera | va al prossimo nome che inizia con quella lettera |
+| F1 | aiuto |
+| F2, Alt+F1, Alt+F2 | scelta del disco (pannello attivo, sinistro, destro) |
+| F3 | visualizzatore (testo o esadecimale con F4); su una cartella ne calcola la dimensione |
+| F4 / Shift+F4 | apre il file in `EDIT` / chiede il nome di un file da creare o aprire |
+| F5 | copia nella cartella dell'altro pannello (la destinazione si può cambiare); cartelle comprese, con data e attributi |
+| F6 | sposta o rinomina (stesso disco: rinomina; tra C: e D: copia e cancella) |
+| F7 | crea una cartella (anche più livelli: `A\B\C`) |
+| F8 o Canc | cancella, cartelle comprese (chiede conferma per le cartelle piene); toglie la sola lettura |
+| F9 | cambia l'ordinamento: nome, estensione, data, dimensione (Ctrl+F3, F4, F5, F6 direttamente) |
+| Ctrl+R | rilegge la cartella |
+| Ctrl+U | scambia i pannelli |
+| F10 | esce; la shell resta nella cartella del pannello attivo |
+
+Le operazioni lavorano sui file selezionati, o sul file sotto il cursore. La finestra di
+avanzamento mostra il file e una barra del totale; Esc chiede se interrompere. Se il file di
+destinazione esiste: Yes, No, All, Skip all o Esc.
+
+Quello che si scrive va nella riga di comando; Invio la esegue nella cartella del pannello
+attivo tramite la shell (`KERNEL /C`), poi *Press any key* torna ai pannelli. `CD cartella` e
+`X:` cambiano invece la cartella del pannello. Ctrl+Invio aggiunge il nome del file sotto il
+cursore, Ctrl+F il percorso completo, Ctrl+E e Ctrl+X scorrono i comandi precedenti, Esc o
+Ctrl+Y cancellano la riga.
+
+### KERNEL /C
+
+`KERNEL /C comando` (anche `%COMSPEC% /C ...`) esegue una sola riga di comando, compresi i comandi
+interni, redirezione e pipe, ed esce con il suo ERRORLEVEL, senza CONFIG.SYS né AUTOEXEC.BAT.
+Con un solo argomento tra virgolette (`KERNEL /C "DIR /W"`) la riga è presa così com'è. Serve ai
+programmi che devono usare i comandi della shell, come FM.
 
 ### File batch
 

@@ -4,7 +4,7 @@ Il BIOS è il firmware in flash dell'Olimex ESP32-P4-PC (`bios/`, progetto ESP-I
 la scheda, gestisce l'hardware e offre ai programmi la tabella delle API (vedi [API.md](API.md)).
 Il sistema operativo vero e proprio, l'interprete dei comandi, sta su disco (vedi [OS.md](OS.md)).
 
-Versione: BIOS 0.3, API 5.
+Versione: BIOS 0.3, API 6.
 
 ## Hardware gestito
 
@@ -105,7 +105,12 @@ testo o grafica, in `C:\SCREEN\SHOTnnnn.JPG`.
 `bios/main/kbd.c` e `usb_hid.c`. Tastiere USB full e low speed anche dietro un hub (TinyUSB, lo
 stesso host della chiavetta). Layout UK, IT e US; Caps, Num e Scroll Lock con i LED; ripetizione
 regolabile. Codici restituiti: caratteri CP437 da 0x01 a 0xFF oppure 0x100 + scan code PC (frecce,
-F1-F12, ...).
+F1-F12, ...). Shift, Ctrl e Alt sinistro con i tasti funzione, Ctrl con i tasti di movimento e
+Alt con lettere e cifre danno i codici estesi del BIOS dei PC (tabella in [API.md](API.md)).
+Ogni tasto viaggia nella coda con i modificatori premuti (bit 16 e oltre); `con_getkey` restituisce
+il codice e tiene i modificatori per `con_key_mods` (API 6). Dalla seriale i modificatori delle
+sequenze xterm (`ESC [ 1 ; 2 A` = Shift+su, `ESC [ 15 ; 5 ~` = Ctrl+F5) e Esc + lettera (Alt)
+vengono tradotti allo stesso modo.
 
 Tasti speciali: Ctrl+Alt+Canc riavvia; **Ctrl+Break** ferma il programma in primo piano (dalla
 seriale: Ctrl+C tre volte entro un secondo); Stamp salva lo schermo.

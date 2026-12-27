@@ -26,8 +26,8 @@ extern "C" {
 #endif
 
 #define P4DOS_API_MAGIC     0x41443450u   /* "P4DA" */
-#define P4DOS_API_VERSION   5   /* 2: net_info, con_mode; 3: graphics, images, sound; 4: f_redirect;
-                                 * 5: f_chmod, f_utime */
+#define P4DOS_API_VERSION   6   /* 2: net_info, con_mode; 3: graphics, images, sound; 4: f_redirect;
+                                 * 5: f_chmod, f_utime; 6: con_key_mods */
 
 /* ---- ELF note identifying a P4-DOS program (section .note.p4dos) ---- */
 #define P4DOS_NOTE_NAME     "P4DOS"
@@ -78,6 +78,31 @@ enum {
 #define P4DOS_KEY_ENTER     0x0D
 #define P4DOS_KEY_BACKSPACE 0x08
 #define P4DOS_KEY_TAB       0x09
+
+/* with modifiers (the PC BIOS codes): Shift+Fn = P4DOS_KEY_SHIFT_F(n), Ctrl+Fn, Alt+Fn likewise;
+ * Alt+letter = 0x100 + its PC scan code (Alt+X = 0x12D); Alt+1-9,0 = 0x178-0x181. Shift with the arrows, Home, End,
+ * PgUp, PgDn gives the plain key: ask con_key_mods() (API 6). */
+#define P4DOS_KEY_SHIFT_F(n) ((n) <= 10 ? 0x153 + (n) : 0x17C + (n))
+#define P4DOS_KEY_CTRL_F(n)  ((n) <= 10 ? 0x15D + (n) : 0x17E + (n))
+#define P4DOS_KEY_ALT_F(n)   ((n) <= 10 ? 0x167 + (n) : 0x180 + (n))
+#define P4DOS_KEY_SHIFT_TAB 0x10F
+#define P4DOS_KEY_CTRL_LEFT  0x173
+#define P4DOS_KEY_CTRL_RIGHT 0x174
+#define P4DOS_KEY_CTRL_END   0x175
+#define P4DOS_KEY_CTRL_PGDN  0x176
+#define P4DOS_KEY_CTRL_HOME  0x177
+#define P4DOS_KEY_CTRL_PGUP  0x184
+#define P4DOS_KEY_CTRL_UP    0x18D
+#define P4DOS_KEY_CTRL_DOWN  0x191
+#define P4DOS_KEY_CTRL_INS   0x192
+#define P4DOS_KEY_CTRL_DEL   0x193
+#define P4DOS_KEY_CTRL_TAB   0x194
+
+/* con_key_mods() bits (API 6): the modifiers held with the last key con_getkey returned */
+#define P4DOS_MOD_SHIFT     0x01
+#define P4DOS_MOD_CTRL      0x02
+#define P4DOS_MOD_ALT       0x04     /* left Alt */
+#define P4DOS_MOD_ALTGR     0x08     /* right Alt */
 
 /* ---- error numbers (negated in return values; same values as newlib's errno) ---- */
 #define P4DOS_ENOENT        2
@@ -416,6 +441,10 @@ typedef struct p4dos_api {
 	int (*f_chmod)(const char *path, uint32_t attr, uint32_t mask);
 	/* Set the modification time (seconds since 1970, local time, as f_stat gives it). */
 	int (*f_utime)(const char *path, int64_t mtime);
+
+	/* ---- keyboard modifiers (API 6) ---- */
+	/* P4DOS_MOD_* held with the last key con_getkey returned (0 for keys from the serial port) */
+	uint32_t (*con_key_mods)(void);
 } p4dos_api_t;
 
 #define P4DOS_MODE_80x25    0   /* 16x28 cells: the 8x16 font drawn large */

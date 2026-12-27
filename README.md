@@ -4,7 +4,7 @@ Sistema operativo stile MS-DOS per l'Olimex ESP32-P4-PC (ESP-IDF 6.1.1).
 
 | Livello | Dove | Cosa |
 |---|---|---|
-| BIOS + API | flash (`bios/`) | POST, console HDMI CP437 (80×25, 160×45, 160×60, 160×80) + seriale, tastiera USB (IT/US), C: microSD, D: chiavetta USB, Ethernet + server SSH/SFTP/SCP, grafica (PPA), immagini (JPEG hardware, PNG, BMP), suono (ES8311: mixer, WAV/MP3/OGG), loader ELF, tabella API, monitor |
+| BIOS + API | flash (`bios/`) | POST, console HDMI CP437 (80×25, 160×45, 160×60, 160×80) + seriale, tastiera USB (IT/US/UK, con Shift/Ctrl/Alt), C: microSD, D: chiavetta USB, Ethernet + server SSH/SFTP/SCP, grafica (PPA), immagini (JPEG hardware, PNG, BMP), suono (ES8311: mixer, WAV/MP3/OGG), loader ELF, tabella API, monitor |
 | Sistema | disco, `\P4DOS\KERNEL.ELF` (`os/`) | interprete dei comandi, `.BAT`, `AUTOEXEC.BAT` |
 | Programmi | disco, `.ELF` (`programs/`) | compilati con l'SDK (`sdk/`) |
 
@@ -17,7 +17,10 @@ CONFIG.SYS, redirezione).
 Comandi su file e cartelle: `DIR` (`/W /P /B /S /A:attr /O:ordine`, `DIRCMD`), `COPY` (`A+B`,
 `COPY CON`, `/Y`), `XCOPY` (alberi di cartelle, `/S /E /Y /Q /H`), `MOVE`, `DEL`, `DELTREE`, `REN`,
 `MD`, `RD`, `ATTRIB` (+R +H +S +A, `/S`), `TREE` (`/F /A`), `TYPE`, `MORE`, `FIND`, `SORT`; nei batch
-anche `CHOICE`. `EDIT` è l'editor di testo a tutto schermo. L'elenco completo è in [OS.md](docs/OS.md).
+anche `CHOICE`. `EDIT` è l'editor di testo a tutto schermo, `FM` (P4 Commander) il gestore di
+file a due pannelli con copia, spostamento, cancellazione, visualizzatore e riga di comando.
+`KERNEL /C comando` esegue un comando della shell da un programma. L'elenco completo è in
+[OS.md](docs/OS.md).
 
 ## Struttura su disco
 
@@ -180,6 +183,7 @@ $PY -I sdk/tools/p4cc.py -o build/HELLO.ELF programs/hello/hello.c
 $PY -I sdk/tools/p4cc.py -o build/GFXDEMO.ELF programs/gfxdemo/gfxdemo.c
 $PY -I sdk/tools/p4cc.py -o build/VIEW.ELF programs/view/view.c
 $PY -I sdk/tools/p4cc.py -o build/EDIT.ELF programs/edit/edit.c
+$PY -I sdk/tools/p4cc.py -o build/FM.ELF programs/fm/fm.c
 ```
 
 Installazione sulla SD dalla seriale (resetta la scheda, entra nel monitor, verifica il CRC):

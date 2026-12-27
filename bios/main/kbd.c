@@ -120,12 +120,109 @@ static const keydef_t *layout_table(void)
 	return s_layout == 0 ? s_it : s_layout == 1 ? s_us : s_uk;
 }
 
+/* PC scan codes of the letters a-z, for Alt+letter */
+static const uint8_t s_letter_scan[26] = {
+	0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32,
+	0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C,
+};
+
+/* the PC BIOS codes of Ctrl + a navigation key (HID usage 0x49-0x52), 0 = none */
+static int ctrl_nav(uint8_t u)
+{
+	switch (u) {
+	case 0x49: return P4DOS_KEY_CTRL_INS;
+	case 0x4A: return P4DOS_KEY_CTRL_HOME;
+	case 0x4B: return P4DOS_KEY_CTRL_PGUP;
+	case 0x4C: return P4DOS_KEY_CTRL_DEL;
+	case 0x4D: return P4DOS_KEY_CTRL_END;
+	case 0x4E: return P4DOS_KEY_CTRL_PGDN;
+	case 0x4F: return P4DOS_KEY_CTRL_RIGHT;
+	case 0x50: return P4DOS_KEY_CTRL_LEFT;
+	case 0x51: return P4DOS_KEY_CTRL_DOWN;
+	case 0x52: return P4DOS_KEY_CTRL_UP;
+	}
+	return 0;
+}
+
+/* modifiers as the API reports them */
+static uint32_t api_mods(uint8_t m)
+{
+	uint32_t r = 0;
+	if (m & (M_LSHIFT | M_RSHIFT)) r |= P4DOS_MOD_SHIFT;
+	if (m & (M_LCTRL | M_RCTRL)) r |= P4DOS_MOD_CTRL;
+	if (m & M_LALT) r |= P4DOS_MOD_ALT;
+	if (m & M_RALT) r |= P4DOS_MOD_ALTGR;
+	return r;
+}
+
+/* a plain key code with modifiers (P4DOS_MOD_*) to the PC BIOS code: the serial terminal's
+ * keys (xterm ESC [ 1 ; m X sequences, ESC + letter for Alt) */
+int kbd_mod_key(int k, uint32_t mods)
+{
+	const bool shift = mods & P4DOS_MOD_SHIFT, ctrl = mods & P4DOS_MOD_CTRL, alt = mods & P4DOS_MOD_ALT;
+	if (k >= P4DOS_KEY_F1 && k <= P4DOS_KEY_F10 && (shift || ctrl || alt))
+		return 0x100 + (alt ? 0x68 : ctrl ? 0x5E : 0x54) + (k - P4DOS_KEY_F1);
+	if ((k == P4DOS_KEY_F11 || k == P4DOS_KEY_F12) && (shift || ctrl || alt))
+		return 0x100 + (alt ? 0x8B : ctrl ? 0x89 : 0x87) + (k - P4DOS_KEY_F11);
+	if (ctrl && !alt) {
+		switch (k) {
+		case P4DOS_KEY_INS: return P4DOS_KEY_CTRL_INS;
+		case P4DOS_KEY_HOME: return P4DOS_KEY_CTRL_HOME;
+		case P4DOS_KEY_PGUP: return P4DOS_KEY_CTRL_PGUP;
+		case P4DOS_KEY_DEL: return P4DOS_KEY_CTRL_DEL;
+		case P4DOS_KEY_END: return P4DOS_KEY_CTRL_END;
+		case P4DOS_KEY_PGDN: return P4DOS_KEY_CTRL_PGDN;
+		case P4DOS_KEY_RIGHT: return P4DOS_KEY_CTRL_RIGHT;
+		case P4DOS_KEY_LEFT: return P4DOS_KEY_CTRL_LEFT;
+		case P4DOS_KEY_DOWN: return P4DOS_KEY_CTRL_DOWN;
+		case P4DOS_KEY_UP: return P4DOS_KEY_CTRL_UP;
+		}
+	}
+	if (alt && !ctrl) {
+		if (k >= 'a' && k <= 'z')
+			return 0x100 + s_letter_scan[k - 'a'];
+		if (k >= 'A' && k <= 'Z')
+			return 0x100 + s_letter_scan[k - 'A'];
+		if (k >= '1' && k <= '9')
+			return 0x178 + (k - '1');
+		if (k == '0')
+			return 0x181;
+	}
+	return k;
+}
+
 static int translate(uint8_t u)
 {
 	const uint8_t m = s_mods;
 	const bool shift = m & (M_LSHIFT | M_RSHIFT);
 	const bool ctrl = m & (M_LCTRL | M_RCTRL);
 	const bool altgr = (m & M_RALT) || ((m & M_LALT) && ctrl && s_layout == 0);
+	const bool alt = (m & M_LALT) && !altgr;   /* left Alt alone: Alt+key codes */
+
+	/* function keys with Shift, Ctrl or Alt: the PC BIOS codes */
+	if ((u >= 0x3A && u <= 0x45) && (alt || ctrl || shift)) {
+		if (u <= 0x43) {
+			const int i = u - 0x3A;
+			return 0x100 + (alt ? 0x68 : ctrl ? 0x5E : 0x54) + i;
+		}
+		const int i = u - 0x44;   /* F11, F12 */
+		return 0x100 + (alt ? 0x8B : ctrl ? 0x89 : 0x87) + i;
+	}
+	if (ctrl && !altgr && !alt) {
+		const int c = ctrl_nav(u);
+		if (c)
+			return c;
+		if (u == 0x2B)
+			return P4DOS_KEY_CTRL_TAB;
+	}
+	if (shift && !ctrl && !alt && u == 0x2B)
+		return P4DOS_KEY_SHIFT_TAB;
+	if (alt && !ctrl) {
+		if (u >= 0x04 && u <= 0x1D)
+			return 0x100 + s_letter_scan[u - 0x04];
+		if (u >= 0x1E && u <= 0x27)   /* 1-9, 0 */
+			return 0x178 + (u - 0x1E);
+	}
 
 	if (u >= 0x04 && u <= 0x1D) {   /* letters */
 		int c = 'a' + (u - 0x04);
@@ -224,7 +321,7 @@ static void key_event(const hid_ev_t *ev)
 		return;
 	s_downs++;
 	const uint8_t kb[2] = { k & 0xFF, k >> 8 };
-	if (!con_push_key_nowait(k)) {  /* never block the USB task */
+	if (!con_push_key_nowait(k | (int)(api_mods(m) << 16))) {  /* never block the USB task */
 		s_dropped++;
 		kbdlog_add('X', kb, 2);
 	} else {
@@ -249,7 +346,7 @@ static void repeat_task(void *arg)
 			const int k = translate(u);
 			/* like a PC BIOS: repeats do not pile up while nobody reads them */
 			if (k >= 0 && con_pending_keys() < 2) {
-				con_push_key_nowait(k);
+				con_push_key_nowait(k | (int)(api_mods(s_mods) << 16));
 				s_repeats++;
 			}
 			s_repeat_at = xTaskGetTickCount() + pdMS_TO_TICKS(s_typ_period);

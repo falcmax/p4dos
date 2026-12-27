@@ -1,4 +1,4 @@
-# P4-DOS API (versione 5)
+# P4-DOS API (versione 6)
 
 Riferimento per chi scrive programmi P4-DOS. L'unico header è `sdk/include/p4dos.h`; il BIOS
 passa al programma il puntatore alla tabella, che il crt0 dell'SDK mette in `p4dos_api`.
@@ -11,6 +11,7 @@ Il BIOS è descritto in [BIOS.md](BIOS.md), la shell in [OS.md](OS.md).
 | 3 | grafica, immagini, suono |
 | 4 | `f_redirect` (canali standard, redirezione e pipe della shell) |
 | 5 | `f_chmod`, `f_utime` (attributi e data dei file) |
+| 6 | `con_key_mods` e codici dei tasti con Shift, Ctrl, Alt |
 
 ## Regole dell'ABI
 
@@ -22,7 +23,7 @@ Il BIOS è descritto in [BIOS.md](BIOS.md), la shell in [OS.md](OS.md).
 - La nota del programma (`.note.p4dos`) dice la versione minima che gli serve: il loader rifiuta
   di avviarlo su un BIOS più vecchio (*Program needs API version ...*). La nota del crt0 e quella
   di `P4DOS_PROGRAM` usano `P4DOS_API_VERSION`, cioè la versione dell'SDK con cui il programma è
-  compilato: un programma compilato con l'SDK 5 vuole un BIOS con API 5 o successiva.
+  compilato: un programma compilato con l'SDK 6 vuole un BIOS con API 6 o successiva.
   `p4dos_api->version` dice la versione del BIOS su cui gira.
 
 ## Il primo programma
@@ -77,9 +78,27 @@ percorso completo del programma.
 | `con_cursor(visible)` | mostra o nasconde il cursore |
 | `con_readline(buf, max)` | editor di riga; restituisce la lunghezza, -1 con Ctrl+C |
 | `con_mode(mode)` (API 2) | `P4DOS_MODE_80x25`, `_160x45`, `_160x60`, `_160x80`; -1 chiede soltanto |
+| `con_key_mods()` (API 6) | i modificatori premuti con l'ultimo tasto letto da `con_getkey`: `P4DOS_MOD_SHIFT`, `_CTRL`, `_ALT` (Alt sinistro), `_ALTGR` |
 
 Tasti principali: `P4DOS_KEY_F1`-`F12`, `UP`, `DOWN`, `LEFT`, `RIGHT`, `HOME`, `END`, `PGUP`, `PGDN`,
 `INS`, `DEL`, `ESC`, `ENTER`, `BACKSPACE`, `TAB`.
+
+Con i modificatori (API 6) i codici sono quelli del BIOS dei PC:
+
+| Tasti | Codice |
+|---|---|
+| Shift+F1-F12 | `P4DOS_KEY_SHIFT_F(n)` (0x154-0x15D, 0x187, 0x188) |
+| Ctrl+F1-F12 | `P4DOS_KEY_CTRL_F(n)` (0x15E-0x167, 0x189, 0x18A) |
+| Alt+F1-F12 | `P4DOS_KEY_ALT_F(n)` (0x168-0x171, 0x18B, 0x18C) |
+| Ctrl+frecce, Home, End, PgUp, PgDn, Ins, Canc, Tab | `P4DOS_KEY_CTRL_LEFT`, `_RIGHT`, `_UP`, `_DOWN`, `_HOME`, `_END`, `_PGUP`, `_PGDN`, `_INS`, `_DEL`, `_TAB` |
+| Shift+Tab | `P4DOS_KEY_SHIFT_TAB` (0x10F) |
+| Alt+lettera | 0x100 + scan code PC della lettera (Alt+X = 0x12D) |
+| Alt+1-9, 0 | 0x178-0x181 |
+
+Shift con frecce, Home, End, PgUp e PgDn dà il tasto normale: per selezionare si guarda
+`con_key_mods() & P4DOS_MOD_SHIFT`. Anche Ctrl+Invio è un Invio con `P4DOS_MOD_CTRL`. Ctrl+lettera
+resta il carattere da 1 a 26. Dalla seriale i modificatori arrivano dalle sequenze xterm
+(`ESC [ 1 ; m X`) ed Esc + lettera vale come Alt+lettera.
 
 ## File
 

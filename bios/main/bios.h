@@ -20,6 +20,7 @@ void con_puts(const char *s);
 void con_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 int con_getkey(void);
 int con_getkey_timeout(uint32_t ms);        /* -1 on timeout */
+uint32_t con_key_mods(void);               /* P4DOS_MOD_* of the last key read */
 int con_kbhit(void);
 void con_push_key(int key);                 /* from the keyboard and the serial port */
 void con_flush_keys(void);
@@ -49,6 +50,7 @@ void con_gfx_release(void);                 /* text mode again: everything redra
 void kbd_init(void);                        /* also starts the USB host */
 int kbd_set_layout(const char *name);
 const char *kbd_layout_name(void);
+int kbd_mod_key(int k, uint32_t mods);     /* plain key + P4DOS_MOD_* to the PC BIOS code */
 void kbd_stats(void);
 void kbd_set_typematic(int delay_ms, int period_ms);
 void kbd_set_numlock(bool on);

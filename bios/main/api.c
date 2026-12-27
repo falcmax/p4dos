@@ -219,4 +219,6 @@ const p4dos_api_t bios_api = {
 
 	.f_chmod = api_chmod,
 	.f_utime = api_utime,
+
+	.con_key_mods = con_key_mods,
 };

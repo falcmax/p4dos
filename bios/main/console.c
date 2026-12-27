@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+#include <ctype.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -539,6 +540,7 @@ static void render_task(void *arg)
 /* Ctrl+C three times within a second: Ctrl+Break (a serial terminal has no Break key) */
 static bool check_break(int key)
 {
+	key &= 0xFFFF;   /* without the modifier bits */
 	static TickType_t t[3];
 	static int n;
 	if (key != 3) {
@@ -575,17 +577,30 @@ int con_pending_keys(void)
 	return s_keys ? (int)uxQueueMessagesWaiting(s_keys) : 0;
 }
 
+/* keys travel with the modifiers held (P4DOS_MOD_* << 16); con_getkey gives the code and keeps
+ * the modifiers for con_key_mods */
+static volatile uint32_t s_key_mods;
+
 int con_getkey(void)
 {
 	int k;
 	xQueueReceive(s_keys, &k, portMAX_DELAY);
-	return k;
+	s_key_mods = (uint32_t)k >> 16;
+	return k & 0xFFFF;
 }
 
 int con_getkey_timeout(uint32_t ms)
 {
 	int k;
-	return xQueueReceive(s_keys, &k, pdMS_TO_TICKS(ms)) == pdTRUE ? k : -1;
+	if (xQueueReceive(s_keys, &k, pdMS_TO_TICKS(ms)) != pdTRUE)
+		return -1;
+	s_key_mods = (uint32_t)k >> 16;
+	return k & 0xFFFF;
+}
+
+uint32_t con_key_mods(void)
+{
+	return s_key_mods;
 }
 
 int con_kbhit(void)
@@ -643,12 +658,19 @@ static void serial_task(void *arg)
 			if (c1 < 0) {
 				con_push_key(P4DOS_KEY_ESC);
 			} else if (c1 == '[' || c1 == 'O') {
-				int num = 0, c2;
+				int num = 0, c2, mod = 0;
 				while ((c2 = ser_getc(30)) >= '0' && c2 <= '9')
 					num = num * 10 + (c2 - '0');
-				while (c2 == ';') {   /* modifiers: ignored */
+				while (c2 == ';') {   /* xterm modifiers: 1 + (1 Shift, 2 Alt, 4 Ctrl) */
+					mod = 0;
 					while ((c2 = ser_getc(30)) >= '0' && c2 <= '9')
-						;
+						mod = mod * 10 + (c2 - '0');
+				}
+				uint32_t mods = 0;
+				if (mod > 1) {
+					if ((mod - 1) & 1) mods |= P4DOS_MOD_SHIFT;
+					if ((mod - 1) & 2) mods |= P4DOS_MOD_ALT;
+					if ((mod - 1) & 4) mods |= P4DOS_MOD_CTRL;
 				}
 				int k = 0;
 				switch (c2) {
@@ -662,6 +684,7 @@ static void serial_task(void *arg)
 				case 'Q': k = P4DOS_KEY_F2; break;
 				case 'R': k = P4DOS_KEY_F3; break;
 				case 'S': k = P4DOS_KEY_F4; break;
+				case 'Z': k = P4DOS_KEY_TAB + 0x100; break;   /* Shift+Tab */
 				case '~':
 					switch (num) {
 					case 1: case 7: k = P4DOS_KEY_HOME; break;
@@ -677,8 +700,13 @@ static void serial_task(void *arg)
 					}
 					break;
 				}
+				if (k == P4DOS_KEY_TAB + 0x100)
+					k = P4DOS_KEY_SHIFT_TAB;
 				if (k)
-					con_push_key(k);
+					con_push_key(kbd_mod_key(k, mods) | (int)(mods << 16));
+			} else if (isalnum(c1)) {
+				/* ESC + letter or digit: Alt (Meta) as terminals send it */
+				con_push_key(kbd_mod_key(c1, P4DOS_MOD_ALT) | (int)(P4DOS_MOD_ALT << 16));
 			} else {
 				con_push_key(P4DOS_KEY_ESC);
 				con_push_key(c1);

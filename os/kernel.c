@@ -3448,10 +3448,32 @@ static void run_config(const char *path)
 
 int main(int argc, char **argv)
 {
-	(void)argc;
-	(void)argv;
 	/* line buffered even if the first output goes to a file (> or |) */
 	setvbuf(stdout, NULL, _IOLBF, 256);
+
+	/* KERNEL /C command: run one command line (as COMMAND.COM /C) and return its ERRORLEVEL;
+	 * how programs such as the file manager run internal commands */
+	if (argc >= 2 && !strcasecmp(argv[1], "/C")) {
+		char line[LINE];
+		int n = 0;
+		line[0] = 0;
+		/* one argument: the line as it is (KERNEL /C "DIR /W"); more: joined again */
+		if (argc == 3)
+			n = snprintf(line, LINE, "%s", argv[2]);
+		else for (int i = 2; i < argc && n < LINE - 4; i++) {
+			const int q = strchr(argv[i], ' ') != NULL;
+			n += snprintf(line + n, LINE - n, q ? "%s\"%s\"" : "%s%s", n ? " " : "", argv[i]);
+		}
+		if (n >= LINE)
+			n = LINE - 1;
+		if (n > 0) {
+			char exp[LINE * 2];
+			expand(line, exp, sizeof(exp), 0, NULL, 1);
+			execute(exp);
+			fflush(stdout);
+		}
+		return s_errorlevel;
+	}
 	p4dos_sysinfo_t si = { .size = sizeof(si) };
 	API->sysinfo(&si);
 
