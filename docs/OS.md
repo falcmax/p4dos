@@ -93,7 +93,7 @@ Un comando interno attaccato al suo argomento è riconosciuto: `CD..`, `CD\`, `D
 | `MORE [file]` | mostra un file o l'uscita di un altro comando una schermata alla volta (un tasto continua, Q o Esc esce) |
 | `PATH [dir;dir]` | mostra o imposta il percorso di ricerca; `PATH ;` lo cancella |
 | `PAUSE` | attende un tasto |
-| `PLAY [file] [/L]` | musica WAV/MP3/OGG in sottofondo (`/L` in loop); `PLAY` da solo la ferma |
+| `PLAY [file] [/L]` | musica WAV/MP3/OGG/FLAC in sottofondo (`/L` in loop); `PLAY` da solo la ferma |
 | `PROMPT [testo]` | imposta il prompt |
 | `REBOOT` | riavvia la scheda |
 | `REM` | commento (nei file batch) |
@@ -216,7 +216,7 @@ scuro, selezionati in giallo.
 |---|---|
 | frecce, PgUp, PgDn, Home, End | muovono il cursore (sinistra e destra di una pagina) |
 | Tab | passa all'altro pannello |
-| Invio | entra nella cartella; esegue `.ELF` e `.BAT`; mostra le immagini con `VIEW`, suona WAV/MP3/OGG con `PLAY`; gli altri file li apre nel visualizzatore |
+| Invio | entra nella cartella; esegue `.ELF` e `.BAT`; mostra le immagini con `VIEW`, suona WAV/MP3/OGG/FLAC con `PLAY`; gli altri file li apre nel visualizzatore |
 | Backspace, Ctrl+PgUp | cartella superiore (Ctrl+PgDn entra) |
 | Ins, Spazio, Shift+frecce | seleziona o deseleziona |
 | `+` / `-` / `*` | seleziona con una maschera (`*.TXT`) / deseleziona / inverte la selezione dei file |

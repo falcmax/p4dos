@@ -22,6 +22,8 @@
 #define M_RALT   0x40   /* AltGr */
 
 static volatile uint8_t s_mods;
+static uint8_t s_down[32], s_hit[32];   /* kbd_state: HID usages held, pressed since read */
+static portMUX_TYPE s_state_mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile bool s_caps, s_num = true, s_scroll;
 
 static volatile uint32_t s_typ_delay = 500, s_typ_period = 33;   /* typematic, ms */
@@ -277,6 +279,16 @@ static int translate(uint8_t u)
 	return -1;
 }
 
+void kbd_state(uint8_t keys[32])
+{
+	portENTER_CRITICAL(&s_state_mux);
+	for (int i = 0; i < 32; i++) {
+		keys[i] = s_down[i] | s_hit[i];
+		s_hit[i] = 0;
+	}
+	portEXIT_CRITICAL(&s_state_mux);
+}
+
 uint32_t kbd_mods(void)
 {
 	return api_mods(s_mods);
@@ -294,6 +306,14 @@ static void key_event(const hid_ev_t *ev)
 	const uint8_t u = ev->key.keycode & 0xFF;
 	const bool down = ev->type == HIDEV_EVENT_KEY_DOWN;
 	kbdlog_add(down ? 'D' : 'U', &u, 1);
+	portENTER_CRITICAL(&s_state_mux);
+	if (down) {
+		s_down[u >> 3] |= 1 << (u & 7);
+		s_hit[u >> 3] |= 1 << (u & 7);
+	} else {
+		s_down[u >> 3] &= ~(1 << (u & 7));
+	}
+	portEXIT_CRITICAL(&s_state_mux);
 
 	if (u >= 0xE0 && u <= 0xE7) {
 		const uint8_t bit = 1 << (u - 0xE0);

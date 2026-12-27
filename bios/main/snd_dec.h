@@ -1,9 +1,9 @@
-/* Audio file decoders (snd_dec.c): WAV, MP3, Ogg Vorbis from memory to 16-bit samples. */
+/* Audio file decoders (snd_dec.c): WAV, MP3, Ogg Vorbis, FLAC from memory to 16-bit samples. */
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>
 
-enum { DEC_NONE, DEC_WAV, DEC_MP3, DEC_OGG };
+enum { DEC_NONE, DEC_WAV, DEC_MP3, DEC_OGG, DEC_FLAC };
 
 typedef struct {
 	int kind;
@@ -19,6 +19,10 @@ typedef struct {
 	int pcm_len, pcm_pos;
 	/* Ogg */
 	void *vorbis, *vheap;
+	/* FLAC */
+	void *flac;
+	int flac_channels;            /* in the file (more than 2: the first two are kept) */
+	int16_t *flac_buf;
 } dec_t;
 
 int dec_open(dec_t *d, const uint8_t *data, uint32_t size);   /* 0, or -1 if not a sound file */

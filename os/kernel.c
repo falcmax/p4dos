@@ -2306,7 +2306,7 @@ static int cmd_help(void)
 	       "  MODE [160x60]         text mode: 80x25, 160x45, 160x60, 160x80\n"
 	       "  PATH [dirs]           show or set the program search path\n"
 	       "  PAUSE                 wait for a key\n"
-	       "  PLAY [file] [/L]      play WAV/MP3/OGG music in the background (/L: loop);\n"
+	       "  PLAY [file] [/L]      play WAV/MP3/OGG/FLAC music in the background (/L: loop);\n"
 	       "                        PLAY alone stops it\n"
 	       "  PROMPT [text]         set the prompt ($P path, $G >, $N drive, $D date, $T time)\n"
 	       "  REBOOT                restart the computer\n"

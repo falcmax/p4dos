@@ -52,7 +52,10 @@ void mouse_set(int x, int y);
 bool mouse_take(void);                      /* con_getkey read a P4DOS_KEY_MOUSE */
 void mouse_screen_changed(void);
 void mouse_detached(void);
-int usb_hid_mice(bool *wheel);                /* usb_hid.c: mice attached, any with a wheel */
+int usb_hid_mice(bool *wheel);
+void kbd_state(uint8_t keys[32]);           /* kbd.c: USB keys held (HID usage bits), API 9 */
+int snd_music_volume(int volume);           /* snd.c, API 9 */
+void snd_pause(int on);                /* usb_hid.c: mice attached, any with a wheel */
 struct esp_lcd_panel_t;
 bool con_display(struct esp_lcd_panel_t **panel, uint8_t *fb[3]);   /* for gfx.c */
 void con_gfx_take(void);                    /* graphics mode: the text renderer stops */

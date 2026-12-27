@@ -177,7 +177,10 @@ BIOS (riavvia la scheda). La shell non si può fermare.
   chip, BMP; salvataggio in JPEG (encoder hardware) o BMP.
 - **Suono** (`snd.c`, `snd_dec.c`): un task mixer a 44100 Hz stereo con 32 voci, 4 stream dei
   programmi, uno stream di musica in sottofondo letta da disco e un tono tipo PC speaker.
-  Decodifica WAV, MP3 (minimp3) e Ogg Vorbis (stb_vorbis).
+  Decodifica WAV, MP3 (minimp3), Ogg Vorbis (stb_vorbis) e FLAC (dr_flac, pubblico dominio o
+  MIT-0; oltre 2 canali tiene i primi due). Volume della musica (`snd_music_volume`) e pausa
+  dei suoni di un programma (`snd_pause`: il mixer salta le sue voci e i suoi stream, la musica
+  aspetta con l'anello pieno) dall'API 9. `kbd.c` tiene lo stato dei tasti USB per `kbd_state`.
 
 ## Rete
 

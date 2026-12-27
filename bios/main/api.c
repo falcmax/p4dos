@@ -245,4 +245,7 @@ const p4dos_api_t bios_api = {
 	.sock_sendto = netapi_sendto,
 	.sock_recvfrom = netapi_recvfrom,
 	.net_dns = net_dns_server,
+	.kbd_state = kbd_state,
+	.snd_music_volume = snd_music_volume,
+	.snd_pause = snd_pause,
 };

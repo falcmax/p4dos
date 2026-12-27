@@ -1,4 +1,4 @@
-# P4-DOS API (versione 8)
+# P4-DOS API (versione 9)
 
 Riferimento per chi scrive programmi P4-DOS. L'unico header è `sdk/include/p4dos.h`; il BIOS
 passa al programma il puntatore alla tabella, che il crt0 dell'SDK mette in `p4dos_api`.
@@ -14,6 +14,7 @@ Il BIOS è descritto in [BIOS.md](BIOS.md), la shell in [OS.md](OS.md).
 | 6 | `con_key_mods` e codici dei tasti con Shift, Ctrl, Alt |
 | 7 | mouse: `mouse_mode`, `mouse_get`, `mouse_event`, `mouse_set`, `P4DOS_KEY_MOUSE` |
 | 8 | rete: `net_resolve`, `net_ping`, `net_dns`, socket TCP/UDP `sock_*` |
+| 9 | giochi: `kbd_state` (tasti tenuti premuti), `snd_music_volume`, `snd_pause`; musica e suoni FLAC |
 
 ## Regole dell'ABI
 
@@ -297,7 +298,7 @@ Mixer a 44100 Hz stereo sull'ES8311 (jack). `p4dos_sound_t`: `data` (campioni in
 
 | Funzione | Descrizione |
 |---|---|
-| `snd_load(path)`, `snd_free(snd)` | WAV (PCM 8/16/24/32 bit, float), MP3, OGG decodificati in memoria |
+| `snd_load(path)`, `snd_free(snd)` | WAV (PCM 8/16/24/32 bit, float), MP3, OGG, FLAC (API 9) decodificati in memoria |
 | `snd_play(snd, volume, pan, flags)` | suona su una voce libera (32 in tutto): volume 0-100, pan -100..100, `P4DOS_SND_LOOP`; restituisce la voce. I campioni devono restare in memoria |
 | `snd_voice(v, volume, pan, rate)` | cambia una voce (-1 = lascia com'è; `rate` cambia l'intonazione); 1 se suona ancora |
 | `snd_stop(v)` | ferma una voce, -1 tutte quelle del programma |
@@ -309,6 +310,27 @@ Mixer a 44100 Hz stereo sull'ES8311 (jack). `p4dos_sound_t`: `data` (campioni in
 | `snd_volume(v)` | volume generale 0-100; -1 chiede |
 
 La musica avviata da un programma finisce con il programma; quella della shell continua.
+
+| Funzione (API 9) | Descrizione |
+|---|---|
+| `snd_music_volume(v)` | volume della musica di `snd_music`, 0-100 (100 all'inizio, rimesso a 100 alla fine del programma); -1 chiede |
+| `snd_pause(on)` | 1: le voci, gli stream e la musica del programma restano ferme dove sono (la musica riprende dallo stesso punto); 0 le fa ripartire |
+
+## Tastiera per i giochi (API 9)
+
+`con_getkey` dà solo le pressioni (con la ripetizione automatica). Un gioco che deve sapere se un
+tasto è **tenuto premuto** usa `kbd_state(keys)`: 32 byte, un bit per usage HID della tastiera
+USB (bit `u & 7` di `keys[u >> 3]`), acceso se il tasto è giù adesso o è stato premuto dall'ultima
+chiamata (un tocco breve tra due letture non si perde). Usage utili: A-Z 0x04-0x1D, 1-0
+0x1E-0x27, Invio 0x28, Esc 0x29, Spazio 0x2C, F1-F12 0x3A-0x45, destra/sinistra/giù/su
+0x4F-0x52, Ctrl/Shift/Alt sinistri 0xE0-0xE2. I tasti arrivano anche a `con_getkey` (da
+svuotare); quelli del terminale seriale arrivano solo lì.
+
+```c
+uint8_t k[32];
+p4dos_api->kbd_state(k);
+const int left = k[0x50 >> 3] & (1 << (0x50 & 7));
+```
 
 ## Rete (API 8)
 

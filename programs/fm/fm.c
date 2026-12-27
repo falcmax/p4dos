@@ -1680,7 +1680,7 @@ static void open_file(panel_t *p, ent_t *e)
 	} else if (has_ext(e->name, "JPG JPEG PNG BMP")) {
 		snprintf(line, sizeof(line), "VIEW %s", q);
 		run_line(line, 0);
-	} else if (has_ext(e->name, "WAV MP3 OGG")) {
+	} else if (has_ext(e->name, "WAV MP3 OGG FLA FLAC")) {
 		snprintf(line, sizeof(line), "PLAY %s", q);
 		run_line(line, 0);
 	} else {

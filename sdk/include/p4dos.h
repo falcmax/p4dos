@@ -26,8 +26,9 @@ extern "C" {
 #endif
 
 #define P4DOS_API_MAGIC     0x41443450u   /* "P4DA" */
-#define P4DOS_API_VERSION   8   /* 2: net_info, con_mode; 3: graphics, images, sound; 4: f_redirect;
-                                 * 5: f_chmod, f_utime; 6: con_key_mods; 7: mouse; 8: sockets, ping */
+#define P4DOS_API_VERSION   9   /* 2: net_info, con_mode; 3: graphics, images, sound; 4: f_redirect;
+                                 * 5: f_chmod, f_utime; 6: con_key_mods; 7: mouse; 8: sockets, ping;
+                                 * 9: kbd_state, snd_music_volume, snd_pause, FLAC */
 
 /* ---- ELF note identifying a P4-DOS program (section .note.p4dos) ---- */
 #define P4DOS_NOTE_NAME     "P4DOS"
@@ -529,6 +530,14 @@ typedef struct p4dos_api {
 	int32_t (*sock_sendto)(int s, const void *buf, uint32_t n, uint32_t ip, int port);
 	int32_t (*sock_recvfrom)(int s, void *buf, uint32_t n, uint32_t *ip, int *port, int timeout_ms);
 	uint32_t (*net_dns)(int i);                            /* DNS server i (0, 1); 0 if none */
+
+	/* ---- games (API 9) ---- */
+	/* The USB keys held now, or pressed since the last call: bit (u & 7) of keys[u >> 3] for
+	 * the HID usage u (4 = A, 0x28 Enter, 0x29 Esc, 0x2C Space, 0x4F-0x52 arrows, 0xE0-0xE7
+	 * modifiers). Keys still come to con_getkey too. Serial-console keys are not here. */
+	void (*kbd_state)(uint8_t keys[32]);
+	int (*snd_music_volume)(int volume);                   /* 0-100 (100 at start), -1 asks */
+	void (*snd_pause)(int on);                             /* holds the program's voices, streams, music */
 } p4dos_api_t;
 
 #define P4DOS_MODE_80x25    0   /* 16x28 cells: the 8x16 font drawn large */

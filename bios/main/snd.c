@@ -78,6 +78,8 @@ static char s_music_path[260];
 static volatile uint32_t s_music_flags;
 static volatile bool s_music_stop, s_music_busy;
 static proc_t *s_music_owner;
+static volatile int s_music_gain = 256;    /* snd_music_volume, 0-256 */
+static proc_t *volatile s_paused;          /* snd_pause: this program's sounds are held */
 
 /* ---------------- mixer ---------------- */
 
@@ -118,7 +120,7 @@ static void mix_voice(voice_t *v, int32_t *acc)
 	}
 }
 
-static void mix_stream(stream_t *st, int32_t *acc)
+static void mix_stream(stream_t *st, int32_t *acc, int gain)
 {
 	for (int i = 0; i < CHUNK; i++) {
 		const uint32_t avail = st->wr - st->rd;
@@ -142,8 +144,8 @@ static void mix_stream(stream_t *st, int32_t *acc)
 			st->last_l -= st->last_l >> 6;
 			st->last_r -= st->last_r >> 6;
 		}
-		acc[2 * i] += l;
-		acc[2 * i + 1] += r;
+		acc[2 * i] += (l * gain) >> 8;
+		acc[2 * i + 1] += (r * gain) >> 8;
 	}
 }
 
@@ -155,12 +157,17 @@ static void mixer_task(void *arg)
 	for (;;) {
 		memset(acc, 0, sizeof(acc));
 		xSemaphoreTake(s_lock, portMAX_DELAY);
+		proc_t *const held = s_paused;
 		for (int i = 0; i < NVOICES; i++)
-			if (s_voices[i].active)
+			if (s_voices[i].active && (!held || s_voices[i].owner != held))
 				mix_voice(&s_voices[i], acc);
-		for (int i = 0; i < NSTREAMS; i++)
-			if (s_streams[i].open)
-				mix_stream(&s_streams[i], acc);
+		for (int i = 0; i < NSTREAMS; i++) {
+			if (!s_streams[i].open)
+				continue;
+			if (held && (i == MUSIC ? s_music_owner == held : s_streams[i].owner == held))
+				continue;   /* paused: the ring stays full, the writer waits */
+			mix_stream(&s_streams[i], acc, i == MUSIC ? s_music_gain : 256);
+		}
 		xSemaphoreGive(s_lock);
 		if (s_tone_left) {
 			uint32_t n = s_tone_left < CHUNK ? s_tone_left : CHUNK;
@@ -529,14 +536,34 @@ int snd_volume(int volume)
 	return s_volume;
 }
 
+int snd_music_volume(int volume)
+{
+	if (volume >= 0)
+		s_music_gain = (volume > 100 ? 100 : volume) * 256 / 100;
+	return s_music_gain * 100 / 256;
+}
+
+void snd_pause(int on)
+{
+	proc_t *p = proc_current();
+	if (on)
+		s_paused = p;
+	else if (s_paused == p)
+		s_paused = NULL;
+}
+
 /* ---------------- programs ending ---------------- */
 
 void snd_proc_end(proc_t *p)
 {
 	if (!s_lock)
 		return;
+	if (s_paused == p)
+		s_paused = NULL;
 	if (s_music_owner == p && s_music_busy)
 		music_stop();
+	if (s_music_owner == p)
+		s_music_gain = 256;
 	xSemaphoreTake(s_lock, portMAX_DELAY);
 	for (int i = 0; i < NVOICES; i++)
 		if (s_voices[i].owner == p)

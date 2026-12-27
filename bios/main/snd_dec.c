@@ -1,7 +1,7 @@
 /*
  * Audio file decoders for the sound services: WAV (PCM 8/16/24/32-bit, float), MP3 (minimp3,
- * CC0) and Ogg Vorbis (stb_vorbis, public domain); both from the BMDS project's hardened
- * copies in third_party/. Files are decoded from memory.
+ * CC0), Ogg Vorbis (stb_vorbis, public domain) and FLAC (dr_flac, public domain or MIT-0);
+ * from the BMDS project's copies in third_party/. Files are decoded from memory.
  */
 #include <string.h>
 #include "esp_heap_caps.h"
@@ -17,6 +17,12 @@
 #define STB_VORBIS_NO_STDIO
 #define STB_VORBIS_NO_PUSHDATA_API
 #include "third_party/stb_vorbis.c"
+
+#define DR_FLAC_IMPLEMENTATION
+#define DR_FLAC_NO_STDIO
+#define DR_FLAC_NO_OGG
+#define DR_FLAC_NO_SIMD
+#include "third_party/dr_flac.h"
 
 #define VORBIS_HEAP (256 * 1024)
 
@@ -174,12 +180,60 @@ static int ogg_read(dec_t *d, int16_t *out, int max)
 	return stb_vorbis_get_samples_short_interleaved(d->vorbis, ch, out, max * ch);
 }
 
+/* ---- FLAC ---- */
+
+static void *fl_malloc(size_t n, void *u) { (void)u; return heap_caps_malloc(n, MALLOC_CAP_SPIRAM); }
+static void *fl_realloc(void *p, size_t n, void *u) { (void)u; return heap_caps_realloc(p, n, MALLOC_CAP_SPIRAM); }
+static void fl_free(void *p, void *u) { (void)u; heap_caps_free(p); }
+
+#define FLAC_CHUNK 1024
+
+static int flac_open(dec_t *d)
+{
+	const drflac_allocation_callbacks a = { .onMalloc = fl_malloc, .onRealloc = fl_realloc, .onFree = fl_free };
+	drflac *f = drflac_open_memory(d->data, d->size, &a);
+	if (!f)
+		return -1;
+	d->flac = f;
+	d->rate = (int)f->sampleRate;
+	d->flac_channels = f->channels;
+	d->channels = f->channels > 2 ? 2 : f->channels;
+	if (f->channels > 2) {
+		d->flac_buf = heap_caps_malloc((size_t)FLAC_CHUNK * f->channels * sizeof(int16_t), MALLOC_CAP_SPIRAM);
+		if (!d->flac_buf)
+			return -1;
+	}
+	return 0;
+}
+
+static int flac_read(dec_t *d, int16_t *out, int max)
+{
+	drflac *f = d->flac;
+	if (!d->flac_buf)
+		return (int)drflac_read_pcm_frames_s16(f, (drflac_uint64)max, out);
+	int done = 0;
+	while (done < max) {
+		const int n = (int)drflac_read_pcm_frames_s16(f, max - done < FLAC_CHUNK ? max - done : FLAC_CHUNK, d->flac_buf);
+		if (n <= 0)
+			break;
+		for (int i = 0; i < n; i++) {
+			out[(done + i) * 2] = d->flac_buf[i * d->flac_channels];
+			out[(done + i) * 2 + 1] = d->flac_buf[i * d->flac_channels + 1];
+		}
+		done += n;
+	}
+	return done;
+}
+
 /* ---- common ---- */
 
 void dec_close(dec_t *d)
 {
 	if (d->vorbis)
 		stb_vorbis_close(d->vorbis);
+	if (d->flac)
+		drflac_close(d->flac);
+	heap_caps_free(d->flac_buf);
 	heap_caps_free(d->vheap);
 	heap_caps_free(d->mp3);
 	heap_caps_free(d->scratch);
@@ -200,6 +254,9 @@ int dec_open(dec_t *d, const uint8_t *data, uint32_t size)
 	if (size >= 12 && !memcmp(data, "RIFF", 4)) {
 		d->kind = DEC_WAV;
 		r = wav_open(d);
+	} else if (size >= 4 && !memcmp(data, "fLaC", 4)) {
+		d->kind = DEC_FLAC;
+		r = flac_open(d);
 	} else if (size >= 4 && !memcmp(data, "OggS", 4)) {
 		d->kind = DEC_OGG;
 		r = ogg_open(d);
@@ -222,6 +279,7 @@ int dec_read(dec_t *d, int16_t *out, int max_frames)
 	case DEC_WAV: return wav_read(d, out, max_frames);
 	case DEC_MP3: return mp3_read(d, out, max_frames);
 	case DEC_OGG: return ogg_read(d, out, max_frames);
+	case DEC_FLAC: return flac_read(d, out, max_frames);
 	default: return 0;
 	}
 }

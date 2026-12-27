@@ -4,7 +4,7 @@ Sistema operativo stile MS-DOS per l'Olimex ESP32-P4-PC (ESP-IDF 6.1.1).
 
 | Livello | Dove | Cosa |
 |---|---|---|
-| BIOS + API | flash (`bios/`) | POST, console HDMI CP437 (80×25, 160×45, 160×60, 160×80) + seriale, tastiera USB (IT/US/UK, con Shift/Ctrl/Alt), mouse USB, C: microSD, D: chiavetta USB, Ethernet + server SSH/SFTP/SCP, grafica (PPA), immagini (JPEG hardware, PNG, BMP), suono (ES8311: mixer, WAV/MP3/OGG), loader ELF, tabella API, monitor |
+| BIOS + API | flash (`bios/`) | POST, console HDMI CP437 (80×25, 160×45, 160×60, 160×80) + seriale, tastiera USB (IT/US/UK, con Shift/Ctrl/Alt), mouse USB, C: microSD, D: chiavetta USB, Ethernet + server SSH/SFTP/SCP, grafica (PPA), immagini (JPEG hardware, PNG, BMP), suono (ES8311: mixer, WAV/MP3/OGG/FLAC), loader ELF, tabella API, monitor |
 | Sistema | disco, `\P4DOS\KERNEL.ELF` (`os/`) | interprete dei comandi, `.BAT`, `AUTOEXEC.BAT` |
 | Programmi | disco, `.ELF` (`programs/`) | compilati con l'SDK (`sdk/`) |
 
@@ -106,11 +106,11 @@ Tutto nel BIOS in flash, per ogni programma (`sdk/include/p4dos.h`):
   `snd_voice`), stream che il programma riempie (`snd_stream_open/write`), musica in sottofondo
   da file (`snd_music`), tono stile PC speaker (`snd_tone`, usato anche dal carattere `\a`),
   volume generale. `snd_load` decodifica in memoria WAV (PCM 8/16/24/32 bit e float), MP3
-  (minimp3) e Ogg Vorbis (stb_vorbis).
+  (minimp3), Ogg Vorbis (stb_vorbis) e FLAC (dr_flac).
 - Quando un programma termina, anche per un crash o Ctrl+Break, il BIOS chiude il modo
   grafico, ferma le sue voci, i suoi stream e la sua musica e libera surface e suoni.
 
-Comandi: `PLAY file [/L]` suona un WAV/MP3/OGG in sottofondo (`/L` in loop, `PLAY` da solo lo
+Comandi: `PLAY file [/L]` suona un WAV/MP3/OGG/FLAC in sottofondo (`/L` in loop, `PLAY` da solo lo
 ferma), `VOLUME [0-100]`. **Stamp** sulla tastiera (Ctrl+] da terminale seriale) salva lo
 schermo in `C:\SCREEN\SHOTnnnn.JPG`.
 
