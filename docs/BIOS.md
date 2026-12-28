@@ -113,7 +113,9 @@ stampa molto non ferma più il core dei programmi (prima il render girava sul co
 costava circa 100 ms di CPU). Se il DMA non c'è, ridisegna tutto lo schermo.
 
 Il carattere `\a` suona un beep (880 Hz). **Stamp** (o Ctrl+] dalla seriale) salva lo schermo,
-testo o grafica, in `C:\SCREEN\SHOTnnnn.JPG`.
+testo o grafica, in `C:\SCREEN\SHOTnnnn.JPG`; un breve beep acuto (1500 Hz) conferma che il file è
+stato scritto. Se manca il beep lo screenshot non è riuscito (per esempio poca PSRAM libera: serve
+un blocco di 2,7 MB).
 
 ## Tastiera
 

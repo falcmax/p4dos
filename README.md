@@ -123,6 +123,15 @@ un file con `snd_load`). Prestazioni misurate: 320×240 → 960×720 a 60 fps (l
 le API di grafica e suono e compilato sulla scheda: `CC -o BLOCKS.ELF MAIN.C GAME.C DRAW.C SOUND.C`
 (o `IDE BLOCKS.PRJ` e F9), circa 2 s.
 
+`DOMINIUM` (`programs/risk`, su D: in `\RISK`) è un gioco di strategia e conquista del mondo
+da 2 a 6 eserciti, umani o del computer (3 livelli), sulla mappa `RISK.PNG` (720×480) con i
+42 territori ricavati da `RISK.TER`. Ha la schermata di caricamento, il menu con le opzioni e
+la partita completa: schieramento, rinforzi, carte, attacchi con i dadi animati, spostamenti,
+obiettivi Mondo, Missioni o Capitali. Si gioca con mouse e tastiera; testi del gioco in inglese.
+La musica alterna due brani originali (una marcia e un notturno) suonati dal vivo nel callback audio. Si compila sulla scheda con
+`IDE DOMINIUM.PRJ` e F9, oppure
+`CC -O2 main.c draw.c menu.c music.c world.c game.c ai.c play.c -o DOMINIUM.ELF`.
+
 ## MIDI USB (API 10)
 
 Le tastiere e i controller USB MIDI si collegano a una porta USB (anche dietro l'hub) e il POST
@@ -213,6 +222,7 @@ $PY -I sdk/tools/p4cc.py -O2 -o build/PROPHET.ELF programs/prophet/main.c progra
 $PY -I sdk/tools/p4cc.py -o build/NSLOOKUP.ELF programs/net/nslookup.c
 $PY -I sdk/tools/p4cc.py -o build/WGET.ELF programs/net/wget.c
 $PY -I sdk/tools/p4cc.py -o build/BLOCKS.ELF programs/blocks/main.c programs/blocks/game.c programs/blocks/draw.c programs/blocks/sound.c
+$PY -I sdk/tools/p4cc.py -O2 -o build/DOMINIUM.ELF programs/risk/main.c programs/risk/draw.c programs/risk/menu.c programs/risk/music.c programs/risk/world.c programs/risk/game.c programs/risk/ai.c programs/risk/play.c
 ```
 
 Installazione sulla SD dalla seriale (resetta la scheda, entra nel monitor, verifica il CRC):

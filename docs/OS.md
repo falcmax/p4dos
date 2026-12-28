@@ -165,10 +165,100 @@ Programmi esterni nel repository (`programs/`, da copiare in `\P4DOS\BIN`):
 | `MIDI [/Q]` | monitor e sintetizzatore USB MIDI: elenca i dispositivi, mostra ogni messaggio (canale, nota, velocità, controller, pitch bend) e le note premute su una tastiera di 5 ottave (C2-C7), e le suona con un sintetizzatore a 16 voci (sustain CC 64, pitch bend ±2 semitoni, modulazione = vibrato, volume CC 7). Tasti: 1-4 forma d'onda (sinusoide, dente di sega, quadra, organo), + e - volume, T nota di prova verso il dispositivo, Spazio spegne tutte le note, Esc esce. La barra del titolo mostra il carico della CPU del sintetizzatore e i buchi (stream rimasto vuoto). `/Q` niente elenco dei messaggi |
 | `WGET url [-O file]` | scarica un file via HTTP (segue i redirect; `-O -` lo mostra a schermo; niente HTTPS); avanzamento in KB e KB/s |
 | `BLOCKS` | gioco a blocchi che cadono (frecce, Su/X e Z ruotano, Spazio fa cadere, C tiene da parte, P pausa, M musica, Esc esce); il record in `BLOCKS.HI` accanto al programma; un file `MUSIC.MP3`, `.OGG` o `.WAV` nella stessa cartella sostituisce la musica sintetizzata (suonato con `snd_music`) |
+| `DOMINIUM` | gioco di strategia e conquista del mondo, da 2 a 6 eserciti umani o del computer (vedi sotto) |
 | `VIEW file\|*.JPG ...` | visualizzatore di immagini JPEG/PNG/BMP (Spazio/frecce, Home, I informazioni, Esc) |
 | `CRASH NULL\|READ\|ILL\|JUMP\|STACK\|LOOP` | prova la protezione dei programmi |
 | `EDIT [file]` | editor di testo a tutto schermo (vedi sotto) |
 | `FM [cartella [cartella]]` | P4 Commander, gestore di file a due pannelli (vedi sotto) |
+
+### DOMINIUM
+
+Gioco di strategia a territori (sorgenti in `programs/risk`, sulla scheda in `D:\RISK` con
+`DOMINIUM.PRJ`). La mappa del mondo è `RISK.PNG` (720×480) nella cartella del programma,
+ingrandita a 1080×720 con la PPA; se manca, al suo posto c'è una pergamena vuota.
+
+- **Caricamento**: il titolo, la mappa che compare man mano e una barra di avanzamento reale.
+  La barra segue la lettura della mappa, la preparazione degli sfondi e la sintesi degli
+  effetti sonori, uno alla volta. La musica parte subito.
+- **Menu iniziale**: a sinistra gli eserciti (da 2 a 6; ognuno Umano o Computer, colori Rosso,
+  Blu, Verde, Oro, Viola, Nero), a destra le regole:
+  - Difficoltà: Recluta, Ufficiale, Generale.
+  - Territori: Casuali o A turno.
+  - Obiettivo: Mondo, Missioni o Capitali.
+  - Carte: Crescenti o Fisse.
+  - Musica Sì/No e Volume.
+
+  Sotto, i pulsanti START THE CONQUEST e QUIT (i nomi delle voci sono in inglese, vedi Lingua).
+- **Tasti**: frecce Su/Giù (o Tab) scelgono, Sinistra/Destra cambiano il valore, Invio conferma,
+  M accende o spegne la musica, Esc esce.
+- **Mouse**: il puntatore seleziona; il clic sulla metà sinistra del valore lo fa scorrere
+  indietro, sul resto avanti; il tasto destro va indietro; la rotellina cambia il valore.
+- **Musica**: due brani originali che si alternano, ognuno suonato una volta per intero:
+  una marcia in re minore (16 battute, 96 BPM: ottoni, corni, archi, basso, timpani, rullante,
+  piatto; circa 40 s) e un notturno, un valzer lento in la minore ben diverso (3/4, 84 BPM,
+  32 battute, circa 68 s: flauto, arpa, archi morbidi e basso; niente ottoni né rullante, timpani
+  solo all'inizio delle frasi). Sono sintetizzati dal vivo in stereo a
+  32 kHz nel callback audio (`snd_audio_start`) con un'eco ping-pong: a ogni battuta lo spartito
+  mette le sue note in un insieme di 80 voci. Non occupano memoria (la vecchia marcia
+  pre-calcolata prendeva 5 MB di PSRAM) e costano circa il 9% di un core. Un file `MUSIC.MP3`,
+  `.OGG` o `.WAV` nella cartella li sostituisce. Compilando con `-DMUSIC_LOAD` all'uscita viene
+  stampato il carico del callback.
+  Effetti sintetizzati: dadi, conquista (ottoni e timpani), armate piazzate, fanfara di vittoria.
+- **Opzioni**: salvate in `DOMINIUM.CFG` accanto al programma.
+- **Fluidità**: il menu e la partita sono in modo grafico diretto e ridisegnano solo ciò che
+  cambia (puntatore, segnalini, territori, pannello), circa 48 fps nel menu.
+- **Lingua**: tutti i testi del gioco (menu, istruzioni, messaggi, nomi dei territori) sono in
+  inglese: nel menu le voci sono Players, Difficulty (Recruit/Officer/General), Territories
+  (Random/Draft), Goal (World/Missions/Capitals), Cards (Rising/Fixed), Music, Volume,
+  START THE CONQUEST e QUIT.
+
+#### La partita
+
+Lo schermo ha in alto il round, l'esercito di turno e l'obiettivo (la missione si vede solo se
+tocca a un umano); a sinistra la mappa 960×640 con ogni territorio colorato come il suo
+padrone e una pedina con il numero di armate; a destra il pannello con i comandanti (territori,
+armate, carte), la fase con le istruzioni, i pulsanti, i dadi dell'ultima battaglia e le carte
+del giocatore umano; in basso l'ultimo messaggio e i tasti F, M, Esc.
+
+- **Territori**: 42 in 6 continenti (bonus 5, 2, 5, 3, 7, 2). *Random* li distribuisce a caso;
+  *Draft* li fa scegliere uno per volta a turno. Poi le armate iniziali (40, 35, 30, 25 o 20 a
+  testa, secondo il numero di eserciti) si schierano una alla volta.
+- **Turno**: rinforzi (territori/3, minimo 3, più i bonus dei continenti interi e le carte),
+  attacchi, uno spostamento finale tra territori propri collegati. Chi ha conquistato almeno un
+  territorio pesca una carta.
+- **Battaglia**: l'attaccante tira fino a 3 dadi, il difensore fino a 2 (3 su una capitale);
+  a parità vince il difensore. Dopo la conquista si scelgono le armate da spostare (almeno
+  quante i dadi tirati).
+- **Carte**: 42 con fante, cannone o cavaliere più 2 jolly. Tris *Rising*: 4, 6, 8, 10, 12, 15
+  armate e poi +5 ogni volta; *Fixed*: fanti 4, cannoni 6, cavalieri 8, uno per tipo 10. +2 armate
+  su un territorio posseduto della carta. Con 5 carte il cambio è obbligatorio. Chi elimina un
+  esercito ne prende le carte.
+- **Obiettivi**: *World* conquistare tutto; *Missions* una missione segreta (continenti, numero
+  di territori, o eliminare un esercito: se lo elimina un altro diventa 24 territori); *Capitals*
+  ogni esercito ha una capitale con 4 armate in più e vince chi le prende tutte.
+- **Computer**: *Recruit* gioca a caso e si ferma spesso; *Officer* rinforza i confini
+  minacciati e attacca quando è in vantaggio; *General* sceglie un continente da prendere,
+  ammassa lì le armate, rompe i bonus degli altri e punta a capitali e nemici della missione.
+- **Mouse**: clic su un territorio proprio per rinforzare, scegliere da dove attaccare o
+  spostare, poi clic sul bersaglio (i bersagli possibili sono tratteggiati); il tasto destro
+  mette tutte le armate restanti o annulla la scelta; la rotellina cambia quante armate
+  spostare; clic sui pulsanti del pannello.
+- **Tastiera**: le frecce spostano il cursore tra le pedine (parte dalla pedina più grande di
+  chi gioca), Invio fa clic, Backspace fa clic destro, Spazio e le lettere tra parentesi quadre
+  usano i pulsanti (A mette le armate da solo, T cambia le carte, B attacca fino alla fine),
+  F velocità alta, M musica, Esc chiede se tornare al menu (Y/N).
+- **Fine**: il vincitore appare al centro con una fanfara; Invio torna al menu.
+
+#### File e strumenti
+
+- `RISK.TER`: la mappa dei territori, generata sul PC da `tools/mkterr.py` (Python con PIL)
+  a partire da `RISK.PNG`: riempimento a partire da uno o più punti per territorio, poi RLE
+  ("TER1", larghezza, altezza, coppie quantità/territorio) e la posizione delle 42 pedine
+  ("POS1"), scelta lontano dai confini e dalle scritte. Senza il file il gioco usa posizioni
+  predefinite e il territorio più vicino al clic.
+- `tools/sim.c` (DOMSIM): fa giocare tra loro solo eserciti del computer, con tutte le opzioni,
+  e dopo ogni mossa controlla lo stato (nessun territorio vuoto, carte coerenti). 60 partite in
+  circa 6 secondi.
 
 ### PROPHET (P4-5 POLYSYNTH)
 

@@ -1,0 +1,10 @@
+; DOMINIUM.PRJ - world-conquest strategy game
+main.c
+draw.c
+menu.c
+music.c
+world.c
+game.c
+ai.c
+play.c
+-o DOMINIUM.ELF
