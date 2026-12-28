@@ -24,6 +24,28 @@ Versions: BIOS 0.3, P4-DOS 0.3, API 12.
   drives and file system, how ELF programs are loaded and relocated in PSRAM, the bundled
   programs.
 
+## Screenshots
+
+Captured on the board with Print Screen (Ctrl+] from the serial console); more in
+[screenshots/](screenshots/).
+
+| | |
+|---|---|
+| ![The shell: VER, MEM and DIR](screenshots/shell.jpg) | ![IDE: the BLOCKS project built with CC on the board](screenshots/ide.jpg) |
+| Shell (`MEM`, `DIR /W`) | IDE: `BLOCKS.PRJ` built with `CC` on the board in 2 s |
+| ![IDE with the Compile menu open](screenshots/ide-menu.jpg) | ![EDIT, the text editor](screenshots/edit.jpg) |
+| IDE: Compile menu | EDIT |
+| ![FM, the two-panel file manager](screenshots/fm.jpg) | ![PROPHET, the polyphonic synthesizer](screenshots/prophet.jpg) |
+| FM (P4 Commander) | PROPHET (P4-5 POLYSYNTH) |
+| ![DOMINIUM main menu](screenshots/dominium-menu.jpg) | ![DOMINIUM during a game](screenshots/dominium-game.jpg) |
+| DOMINIUM: menu | DOMINIUM: attack phase |
+| ![DOMINIUM victory](screenshots/dominium-victory.jpg) | ![BLOCKS](screenshots/blocks.jpg) |
+| DOMINIUM: victory | BLOCKS |
+| ![GFXDEMO primitives](screenshots/gfxdemo-primitives.jpg) | ![GFXDEMO palette plasma](screenshots/gfxdemo-plasma.jpg) |
+| GFXDEMO 1: primitives, 320×240 scaled by the PPA | GFXDEMO 3: 256-colour palette plasma |
+| ![VIEW showing a PNG](screenshots/view.jpg) | |
+| VIEW: a PNG test image with a gradient | |
+
 ## Hardware
 
 **Olimex ESP32-P4-PC**: ESP32-P4 (two RISC-V cores at 360 MHz, 32 MB PSRAM), 16 MB flash, HDMI
