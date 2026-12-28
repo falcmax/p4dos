@@ -161,8 +161,15 @@ Build it with `p4cc.py`, copy it to `\P4DOS\BIN` and run it by name. The full re
   download (use SFTP).
 - No TLS (no HTTPS).
 
-## Licences
+## Licence
 
-The SSH server uses wolfSSH and wolfCrypt (wolfSSL), which are GPLv3
+Copyright (C) 2026 Massimo Taricco.
+
+P4-DOS is free software: you can redistribute it and/or modify it under the terms of the
+GNU General Public License version 3, as published by the Free Software Foundation. It is
+distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the
+implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE).
+
+Third-party code keeps its own licence. The SSH server uses wolfSSH and wolfCrypt (wolfSSL), which are GPLv3
 (`bios/components/wolfssh_server/VERSIONS`). The audio decoders are minimp3, stb_vorbis and
 dr_flac (`bios/main/third_party/`); other components keep their own licence files.
