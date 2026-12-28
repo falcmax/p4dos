@@ -1,338 +1,455 @@
 # P4-DOS BIOS
 
-Il BIOS è il firmware in flash dell'Olimex ESP32-P4-PC (`bios/`, progetto ESP-IDF 6.1.1). Avvia
-la scheda, gestisce l'hardware e offre ai programmi la tabella delle API (vedi [API.md](API.md)).
-Il sistema operativo vero e proprio, l'interprete dei comandi, sta su disco (vedi [OS.md](OS.md)).
+The BIOS is the firmware in flash of the Olimex ESP32-P4-PC (`bios/`, an ESP-IDF 6.1.1
+project). It starts the board, drives the hardware and gives programs the API table (see
+[API.md](API.md)). The operating system proper, the command interpreter, lives on disk (see
+[OS.md](OS.md)).
 
-Versione: BIOS 0.3, API 6.
+Version: BIOS 0.3 (`BIOS_VERSION` in `bios/main/bios.h`), API 12.
 
-## Hardware gestito
+## Contents
 
-| Periferica | Uso |
+- [Hardware](#hardware)
+- [Power-on self test (POST)](#power-on-self-test-post)
+- [Booting the kernel](#booting-the-kernel)
+- [SETUP](#setup)
+- [The BIOS monitor](#the-bios-monitor)
+- [Serial console](#serial-console)
+- [Console](#console)
+- [Keyboard and mouse](#keyboard-and-mouse)
+- [Drives and files](#drives-and-files)
+- [Programs and processes](#programs-and-processes)
+- [Graphics, images, sound](#graphics-images-sound)
+- [MIDI](#midi)
+- [Network](#network)
+- [SSH server (SFTP and SCP)](#ssh-server-sftp-and-scp)
+- [NVS (stored settings)](#nvs-stored-settings)
+- [Environment variables set by the BIOS](#environment-variables-set-by-the-bios)
+- [Sources](#sources)
+- [Building and flashing](#building-and-flashing)
+
+## Hardware
+
+| Device | Use |
 |---|---|
-| ESP32-P4, 2 core a 360 MHz, 32 MB PSRAM | il BIOS sul core 0, i programmi sul core 1 |
-| Flash 16 MB | NVS (0x9000, 24 KB) e BIOS (`factory`, 4 MB) |
-| HDMI 1280×720 (DSI → bridge) | console testo CP437 e grafica, tre frame buffer |
-| USB-C seriale (COM7, 115200) | console speculare (colori ANSI, UTF-8) e tastiera |
-| USB host (TinyUSB, anche dietro hub) | tastiera e mouse HID, chiavetta (D:), tastiere e controller USB MIDI |
-| microSD (SDMMC) | disco C: |
-| Ethernet (PHY IP101) | DHCP o indirizzo statico, NTP, server SSH/SFTP/SCP |
-| ES8311 (jack 3,5 mm) | suono a 44100 Hz stereo |
-| JPEG codec, PPA | decodifica/codifica JPEG, scala, rotazione e blend in hardware |
+| ESP32-P4, 2 cores at 360 MHz, 32 MB PSRAM | the BIOS on core 0, programs on core 1 |
+| 16 MB flash | NVS (0x9000, 24 KB) and the BIOS (`factory`, 4 MB); see `bios/partitions.csv` |
+| HDMI 1280×720 (DSI to HDMI bridge) | CP437 text console and graphics, three frame buffers |
+| USB-C serial (115200 baud; COM7 on the development PC) | mirrored console (ANSI colours, UTF-8) and keyboard |
+| USB host (TinyUSB, also behind a hub) | HID keyboard and mouse, flash drive (D:), USB MIDI keyboards and controllers |
+| microSD (SDMMC) | drive C: |
+| Ethernet (IP101 PHY) | DHCP or static address, NTP, SSH/SFTP/SCP server |
+| ES8311 codec (3.5 mm jack) | sound, 44100 Hz stereo |
+| JPEG codec, PPA | hardware JPEG decode/encode, scaling, rotation and blending |
 
-## Avvio (POST)
+## Power-on self test (POST)
 
-`app_main` (`bios/main/main.c`) segue questo ordine:
+`app_main` (`bios/main/main.c`) runs in this order:
 
-1. NVS e impostazioni del SETUP (`setup_load`).
-2. Console HDMI nel modo testo scelto, banner, test della memoria (saltato con Quick Boot).
-3. File system DOS, grafica, immagini, suono, loader.
-4. Dischi: C: (microSD) montata una volta; D: (chiavetta) collegabile a caldo.
-5. Tastiera USB, impostazioni della tastiera, rete.
-6. Riepilogo (video, suono, tastiera, rete, dischi), eventuale attesa della chiavetta USB; poi
-   la riga `Mouse:` se un mouse USB è collegato (con `, with wheel` se ha la rotella) e la riga
-   `MIDI:` con il nome del primo dispositivo USB MIDI (`and others` se sono di più).
-7. Attesa dei tasti di avvio:
+1. NVS and the SETUP settings (`setup_load`). If the NVS cannot be initialised it is erased
+   and initialised again.
+2. HDMI console in the text mode chosen in SETUP, banner (`P4-DOS BIOS 0.3`, board, chip
+   revision, cores, MHz), then a quick test of 1 MB of PSRAM (skipped with Quick Boot).
+3. DOS file system, graphics, images, sound, program loader.
+4. Drives: C: (microSD) mounted once; D: (USB flash drive) can be plugged in at any time.
+5. USB keyboard, keyboard settings, network.
+6. Summary lines: `Video:`, `Sound:`, `Keyboard:`, `Network:` (Ethernet with `address from
+   DHCP` or `static address a.b.c.d`, plus `SSH/SFTP/SCP server` when enabled), `Drive C:`,
+   optionally a wait for the USB flash drive (*Detecting USB drives...*), `Drive D:`; then a
+   `Mouse:` line if a USB mouse is connected (`, with wheel` if it has one) and a `MIDI:` line
+   with the name of the first USB MIDI device (`and others` if there are more).
+7. The prompt *Press DEL to enter SETUP, ESC for the BIOS monitor, F5/F8 for startup options*
+   waits for the time set in SETUP (POST Key Wait):
 
-| Tasto | Effetto |
+| Key | Effect |
 |---|---|
-| CANC o F2 | SETUP del BIOS |
-| ESC | monitor del BIOS |
-| F5 | salta CONFIG.SYS e AUTOEXEC.BAT (`P4BOOT=CLEAN`) |
-| F8 | chiede conferma per ogni riga di CONFIG.SYS (`P4BOOT=STEP`) |
+| DEL or F2 | BIOS SETUP |
+| ESC | BIOS monitor |
+| F5 | skip CONFIG.SYS and AUTOEXEC.BAT (`P4BOOT=CLEAN`) |
+| F8 | confirm each line of CONFIG.SYS (`P4BOOT=STEP`) |
 
-8. Cerca `\P4DOS\KERNEL.ELF` sui dischi nell'ordine del SETUP (C D, D C, solo C, solo D),
-   imposta `COMSPEC` e lo esegue come primo programma. Senza sistema: *Non-System disk or disk
-   error* (un tasto riprova, ESC apre il monitor). Quando la shell termina, un tasto riavvia.
+Ctrl+Alt+Del on the USB keyboard restarts the board at any time.
 
-Ctrl+Alt+Canc sulla tastiera USB riavvia la scheda in ogni momento.
+## Booting the kernel
+
+After the POST the BIOS looks for `\P4DOS\KERNEL.ELF` on the drives in the SETUP order
+(C then D, D then C, C only, D only). On the first drive that has it, the BIOS:
+
+1. makes that drive current and remembers it as the boot drive (`sysinfo().boot_drive`);
+2. sets `COMSPEC` to the kernel path, for example `C:\P4DOS\KERNEL.ELF`;
+3. prints *Starting P4-DOS from C:...* and runs the kernel as the first program, with the same
+   loader as any other program (see [Programs and processes](#programs-and-processes)).
+
+Without a system: *Non-System disk or disk error / Replace and press any key when ready (ESC:
+monitor)*. Any key tries again, ESC opens the monitor.
+
+When the kernel ends (`EXIT`), the BIOS prints *The system has ended (code n)*; any key
+restarts the board, ESC opens the monitor (whose `BOOT` starts the kernel again).
 
 ## SETUP
 
-Si apre con CANC/F2 al POST o con `SETUP` dal monitor; si disegna sempre a 80×25.
+Opened with DEL/F2 during the POST, or with `SETUP` in the monitor. It is always drawn at
+80×25, whatever the text mode.
 
-| Pagina | Contenuto |
+| Page | Items |
 |---|---|
-| Main | data, ora, fuso orario (con ora legale), modo testo di avvio, informazioni sul sistema |
-| Boot | ordine dei dischi, attesa dei tasti, attesa della chiavetta USB, Quick Boot, file di avvio |
-| Keyboard | layout (UK, IT, US), Num Lock all'avvio, ritardo e velocità di ripetizione |
-| Network | Ethernet, server SSH, ora da internet, modo dell'indirizzo (DHCP o statico) con indirizzo, maschera, gateway e DNS statici, password SSH, stato del collegamento |
-| Exit | salva ed esci, esci senza salvare, valori predefiniti |
+| Main | System Date, System Time, Time Zone (14 zones, daylight saving included), Text Mode (80x25, 160x45, 160x60, 160x80); System Information: BIOS version, board, processor, CPU speed, internal RAM, PSRAM, flash, video, drives C: and D: |
+| Boot | Boot Device Order (C: then D:, D: then C:, C: only, D: only), POST Key Wait (0.5, 1, 2, 3, 5 s), USB Drive Detection (Off, 1, 2.5, 5 s), Quick Boot, Startup Files; Boot Information: the system file found |
+| Keyboard | Keyboard Layout (IT, US, UK), Num Lock at Boot, Typematic Delay (250-1000 ms), Typematic Rate (10-30 chars/s); Keyboard Information |
+| Network | see below |
+| Exit | Save Changes and Exit, Discard Changes and Exit, Discard Changes, Load Setup Defaults |
 
-Tasti: frecce, Tab, Invio, +/-, F1 aiuto, F9 valori predefiniti, F10 salva ed esci (riavvia),
-Esc esci senza salvare. Negli indirizzi IP Tab, Invio o `.` passano al numero seguente, le cifre
-lo scrivono (tre cifre passano al seguente), +/- lo cambiano, Backspace toglie una cifra. Le
-impostazioni stanno nella NVS (namespace `bios`, chiave `setup`; un record più corto di un BIOS
-precedente tiene i valori predefiniti dei campi nuovi: DHCP, 192.168.1.119/24, gateway e DNS
-192.168.1.1). Scrivere la NVS disattiva la cache, quindi lo stack di chi scrive deve essere in RAM
-interna: `bios_flash_call` fa il lavoro in un task breve con lo stack interno quando chi chiama
-(un programma, per esempio `IPCONFIG /STATIC` o `KEYB`) ha lo stack in PSRAM (prima: assert in
-`cache_utils.c` e riavvio).
+Keys: arrows, Tab, Enter, +/-, F1 general help, F9 setup defaults, F10 save and exit,
+Esc exit without saving. Every item has its own help text on the right of the screen.
+*Save Changes and Exit* saves the settings and restarts the board; *Discard Changes and Exit*
+leaves SETUP and the boot goes on.
 
-## Monitor
+Defaults: boot order C: then D:, POST wait 1 s, USB detection 2.5 s, Quick Boot off, Startup
+Files on, Num Lock on, delay 500 ms, rate 30 chars/s, Ethernet on, SSH server on, NTP on,
+time zone Central Europe, text mode 80x25, DHCP.
 
-Una riga di comando minima in flash, utile senza un sistema su disco. Si apre con ESC al POST o
-dal messaggio *Non-System disk*.
+### Network page
 
-| Comando | Effetto |
+| Item | Meaning |
 |---|---|
-| `BOOT` | avvia il sistema dal disco |
-| `RUN file.elf` | esegue un programma |
-| `DIR [path]` | elenca una cartella |
-| `CD path`, `C:`, `D:` | cambia cartella o disco |
-| `DEL file` | cancella un file |
-| `RECV path size` | riceve un file in base64 dalla seriale (usato da `tools/p4upload.py`) |
-| `KEYB UK\|IT\|US` | layout della tastiera |
-| `SETUP` | SETUP del BIOS |
-| `KBDINFO` | statistiche della tastiera e dell'USB |
-| `REBOOT` | riavvia |
+| Ethernet | the Ethernet port; Disabled saves about 50 KB of internal RAM |
+| SSH File Server | SFTP and SCP on port 22, user `p4dos`, drives `/C` and `/D` (see [SSH server](#ssh-server-sftp-and-scp)) |
+| Internet Time (NTP) | sets the clock from `pool.ntp.org` when the network is up, then every hour |
+| IP Address Mode | DHCP (address from the router) or Static (the four items below) |
+| Static IP Address, Static Netmask, Static Gateway, Static DNS Server | the static settings; defaults 192.168.1.119, 255.255.255.0, 192.168.1.1, 192.168.1.1 |
+| SSH Password | sets the password of the user `p4dos` (until set: `p4dos`); saved with the settings |
+| Network Status | Link, IP Address, Netmask, Gateway, MAC Address, SSH Login, Internet Time (read only) |
 
-`tools/p4upload.py` resetta la scheda, entra nel monitor, invia i file e ne verifica il CRC:
+In an IP address field, Tab, Enter or `.` move to the next number, digits type it (three
+digits move on), +/- change it, Backspace removes a digit. A static setting whose address or
+netmask starts with 0 falls back to DHCP. `IPCONFIG /STATIC` and `IPCONFIG /DHCP` in P4-DOS
+change the same settings at once, without a restart (API 12, `net_config`).
+
+## The BIOS monitor
+
+A minimal command line in flash (`bios/main/monitor.c`), usable without a system on disk. It
+opens with ESC during the POST, from the *Non-System disk* message, or after the kernel ends.
+The prompt is `MON C:\> ` (the current directory).
+
+| Command | Effect |
+|---|---|
+| `HELP`, `?` | list of the commands |
+| `BOOT` | leave the monitor and start the system from disk |
+| `RUN file.elf [args]` | run a program (at most two arguments); prints `[exit code n]` |
+| `DIR [path]` | list a directory |
+| `CD path`, `C:`, `D:` | change directory or drive |
+| `DEL file` | delete a file |
+| `RECV path size` | receive a file over the serial port (see below) |
+| `KEYB UK\|IT\|US` | keyboard layout |
+| `SETUP` | BIOS SETUP |
+| `KBDINFO` | keyboard and USB statistics |
+| `REBOOT` | restart the board |
+
+### RECV: receiving a file over the serial port
+
+`RECV path size` receives `size` bytes encoded in base64 and writes them to `path`:
+
+1. The monitor turns off the serial echo and answers `READY`.
+2. The sender sends the base64 text in lines ending with CR. After every 16 lines the monitor
+   sends `#` (flow control: the sender waits for it). Newlines and `=` padding are ignored.
+3. When all `size` bytes have arrived, the monitor creates the missing directories of `path`,
+   writes the file (created or truncated) and answers `OK xxxxxxxx`, the CRC-32 of the data
+   in hex, or `ERR message`.
+4. ESC aborts (`ERR aborted`); 5 s without a character gives `ERR timeout`.
+
+The file is held in PSRAM until it is complete.
+
+### p4upload.py
+
+`tools/p4upload.py` (needs `pyserial`) uses the monitor to install files without moving the
+SD card:
 
 ```
-$PY -I tools/p4upload.py COM7 build/KERNEL.ELF 'C:\P4DOS\KERNEL.ELF' --boot
+python tools/p4upload.py PORT local remote [local remote ...] [--boot]
+python tools/p4upload.py COM7 build/KERNEL.ELF 'C:\P4DOS\KERNEL.ELF' --boot
 ```
+
+It opens the port at 115200 baud and resets the board (RTS pulse with DTR low), waits for
+the POST prompt (*ESC for the BIOS monitor*), sends ESC, waits for the `MON ...>` prompt, and
+for each pair of arguments sends `recv remote size`, the data in 76-character base64 lines
+with the `#` flow control, and compares the `OK` CRC-32 with its own. It stops with an error
+if they differ. With `--boot` it sends `boot` at the end.
+
+## Serial console
+
+The USB-C port is a serial console at 115200 baud. Everything written to the screen goes to
+the serial port too, with ANSI colours and CP437 converted to UTF-8. Keys typed on the
+serial terminal enter the same queue as the USB keyboard (ANSI sequences and UTF-8 are
+translated into P4-DOS key codes). So a program can be started from a PC by writing its name
+and CR at the `C:\>` prompt.
+
+Special characters from the serial terminal:
+
+| Key | Effect |
+|---|---|
+| Ctrl+C three times within one second | stops the foreground program (like Ctrl+Break) |
+| Ctrl+] | screenshot (like Print Screen) |
+| Ctrl+\\ | keyboard/USB diagnostics dump (serial only) |
+| Esc + letter | Alt+letter |
+| xterm sequences with modifiers (`ESC [ 1 ; 2 A` = Shift+Up, `ESC [ 15 ; 5 ~` = Ctrl+F5) | the same codes as the USB keyboard |
+
+`p4upload.py` resets the board through the port's RTS line; a terminal should leave DTR and
+RTS idle to avoid resetting it.
 
 ## Console
 
-`bios/main/console.c`. Testo in code page 437 su HDMI e, in parallelo, sulla seriale con colori
-ANSI e conversione in UTF-8. I tasti arrivano in un'unica coda dalla tastiera USB e dalla
-seriale (le sequenze ANSI e l'UTF-8 sono tradotti nei codici P4-DOS).
+`bios/main/console.c`. Code page 437 text on HDMI and, at the same time, on the serial port.
 
-| Modo | Celle | Font |
+| Mode | Cells | Font |
 |---|---|---|
-| 0: 80×25 | 16×28 | VGA 8x16 ingrandito (predefinito) |
+| 0: 80×25 | 16×28 | VGA 8x16 drawn large (default) |
 | 1: 160×45 | 8×16 | VGA 8x16 |
-| 2: 160×60 | 8×12 | 8x12 ricavato dal VGA 8x16 |
-| 3: 160×80 | 8×9 | 8x8 ricavato dal VGA 8x16, una riga vuota tra le righe |
+| 2: 160×60 | 8×12 | 8x12 derived from the VGA 8x16 (`font_8x12.c`) |
+| 3: 160×80 | 8×9 | 8x8 derived from the VGA 8x16 (`font_8x8.c`), one blank line between rows |
 
-Il disegno sullo schermo lo fa un task di render sul core 0 (priorità 3) che ridisegna solo le
-celle cambiate; lo scroll di una riga non ridisegna tutto: sposta il frame buffer in alto con
-il DMA (`esp_async_memcpy`, GDMA AXI, da PSRAM a PSRAM) e disegna solo la riga nuova, quindi chi
-stampa molto non ferma più il core dei programmi (prima il render girava sul core 1 e uno scroll
-costava circa 100 ms di CPU). Se il DMA non c'è, ridisegna tutto lo schermo.
+The boot mode is chosen in SETUP (Main, Text Mode); `MODE` in P4-DOS changes it until the next
+reset; programs use `con_mode` and `con_size`.
 
-Il carattere `\a` suona un beep (880 Hz). **Stamp** (o Ctrl+] dalla seriale) salva lo schermo,
-testo o grafica, in `C:\SCREEN\SHOTnnnn.JPG`; un breve beep acuto (1500 Hz) conferma che il file è
-stato scritto. Se manca il beep lo screenshot non è riuscito (per esempio poca PSRAM libera: serve
-un blocco di 2,7 MB).
+A render task on core 0 (priority 3) redraws only the cells that changed. Scrolling one line
+moves the frame buffer up with DMA (`esp_async_memcpy`, PSRAM to PSRAM) and draws only the new
+line, so heavy printing does not take CPU time from the program core. Without DMA the whole
+screen is redrawn.
 
-## Tastiera
+The `\a` character beeps (880 Hz). **Print Screen** (Ctrl+] from the serial port) saves the
+screen, text or graphics, to `C:\SCREEN\SHOTnnnn.JPG`; a short high beep (1500 Hz) confirms the
+file was written. No beep means it failed (for example, not enough free PSRAM: it needs a
+2.7 MB block).
 
-`bios/main/kbd.c` e `usb_hid.c`. Tastiere USB full e low speed anche dietro un hub (TinyUSB, lo
-stesso host della chiavetta). Layout UK, IT e US; Caps, Num e Scroll Lock con i LED; ripetizione
-regolabile. Codici restituiti: caratteri CP437 da 0x01 a 0xFF oppure 0x100 + scan code PC (frecce,
-F1-F12, ...). Shift, Ctrl e Alt sinistro con i tasti funzione, Ctrl con i tasti di movimento e
-Alt con lettere e cifre danno i codici estesi del BIOS dei PC (tabella in [API.md](API.md)).
-Una tastiera low speed dietro l'hub a volte manda il report di 8 byte in due pezzi (6+2, 5+3) e
-uno dei due si perde: la testa si usa subito (i tasti mancanti valgono su), la coda la completa.
-Una coda vuota arrivata senza testa mentre ci sono tasti premuti è un rilascio con la testa
-persa: i tasti vanno su e i modificatori restano (prima veniva ignorata e il tasto restava giù
-ripetendosi, per esempio Invio fino al tasto successivo). Nel log di Ctrl+\ è la riga `L`.
-Ogni tasto viaggia nella coda con i modificatori premuti (bit 16 e oltre); `con_getkey` restituisce
-il codice e tiene i modificatori per `con_key_mods` (API 6). Dalla seriale i modificatori delle
-sequenze xterm (`ESC [ 1 ; 2 A` = Shift+su, `ESC [ 15 ; 5 ~` = Ctrl+F5) e Esc + lettera (Alt)
-vengono tradotti allo stesso modo.
+## Keyboard and mouse
 
-Mouse (`mouse.c`): il report di boot di molti mouse non ha la rotella, quindi al collegamento
-`usb_hid.c` legge il report descriptor (posizione di X, Y, rotella e pulsanti 1-3, con o senza
-report ID) e passa il mouse in report protocol (SET_PROTOCOL); se il descrittore non si legge
-resta in boot protocol (pulsanti e spostamento). Il parser `libusbhid` è corretto per gli usage
-in lista (prima un OR li mescolava: Wheel dopo Y diventava Hat switch). Ctrl+\ sulla seriale
-mostra per ogni slot HID anche `layout`, `report` e la posizione della rotella. Il puntatore si muove in pixel sullo schermo
-1280x720: metà velocità per i movimenti lenti (precisi sulle celle 16x28 del testo), fino a 1,5x
-per quelli veloci, con il resto frazionario tenuto per il report seguente; in modo testo la console disegna la cella sotto il
-puntatore in colori invertiti, se il programma lo chiede. Gli eventi entrano nella coda dei tasti
-come `P4DOS_KEY_MOUSE` (API 7, vedi [API.md](API.md)); i movimenti sono uniti in uno solo; il
-doppio clic è riconosciuto dal BIOS. `exec` salva e ripristina l'impostazione del mouse di chi
-lancia il programma.
+`bios/main/kbd.c`, `usb_hid.c`, `mouse.c`. Full- and low-speed USB keyboards, also behind a
+hub (TinyUSB, the same host as the flash drive). Layouts UK, IT and US; Caps, Num and Scroll
+Lock with their LEDs; adjustable typematic delay and rate. Keys are returned as CP437
+characters 0x01-0xFF or as 0x100 + PC scan code (arrows, F1-F12, ...). Shift, Ctrl and left Alt
+with the function keys, Ctrl with the movement keys and Alt with letters and digits give the
+extended PC BIOS codes (table in [API.md](API.md#key-codes)). Each key travels in the queue
+with the modifiers held; `con_getkey` returns the code and keeps the modifiers for
+`con_key_mods` (API 6). `kbd.c` also keeps the state of the USB keys for `kbd_state` (API 9).
 
-Tasti speciali: Ctrl+Alt+Canc riavvia; **Ctrl+Break** ferma il programma in primo piano (dalla
-seriale: Ctrl+C tre volte entro un secondo); Stamp salva lo schermo.
+The USB stack handles keyboards that split their 8-byte report in two packets, and lost
+release reports (keys are released, modifiers kept), so keys do not stay down.
 
-## Dischi e file
+Mouse: on connection `usb_hid.c` reads the report descriptor (position of X, Y, wheel and
+buttons 1-3, with or without report ID) and switches the mouse to report protocol; if the
+descriptor cannot be read, the mouse stays in boot protocol (buttons and movement, no wheel).
+The pointer moves in screen pixels (1280×720): half speed for slow movements (precise on the
+16×28 text cells), up to 1.5× for fast ones. In text mode the console draws the cell under the
+pointer in inverted colours if the program asks for it. Events enter the key queue as
+`P4DOS_KEY_MOUSE` (API 7, see [API.md](API.md#mouse-api-7)); movements are merged into one; the
+BIOS recognises double clicks. `exec` saves and restores the caller's mouse setting.
 
-`bios/main/disk.c` e `dosfs.c`. C: è la microSD, D: la chiavetta USB (montaggio automatico quando
-la si inserisce). FAT12, FAT16 e FAT32 (niente exFAT), nomi lunghi, maiuscole e minuscole non
-distinte. Ogni disco ha la sua cartella corrente, come in DOS.
+Special keys: Ctrl+Alt+Del restarts; **Ctrl+Break** stops the foreground program (from the
+serial port: Ctrl+C three times within a second); Print Screen saves the screen.
 
-- Percorsi DOS (`C:\DIR\FILE.TXT`, `\DIR`, `..\X`), accettato anche `/`.
-- Fino a 64 file e 16 cartelle aperti in tutto; ogni handle appartiene al processo che l'ha
-  aperto e viene chiuso quando il processo termina.
-- Gli handle 0, 1 e 2 di ogni processo sono la console, un file o NUL (redirezione, API 4).
-- Le date dei file sono in ora locale secondo il fuso del SETUP.
-- Attributi (sola lettura, nascosto, di sistema, archivio) e data dei file si cambiano con
-  `f_chmod` e `f_utime` (API 5); FatFs rifiuta di scrivere o cancellare i file in sola lettura.
+## Drives and files
 
-## Programmi e processi
+`bios/main/disk.c`, `sdcard.c`, `dosfs.c`. C: is the microSD card, D: the USB flash drive
+(mounted automatically when inserted). FAT12, FAT16 and FAT32 (no exFAT), long names, names
+case-insensitive. Each drive has its own current directory, as in DOS. Details are in
+[OS.md](OS.md#drives-and-file-system) and [API.md](API.md#files).
 
-`bios/main/loader.c`. Un programma è un ELF32 RISC-V collegato all'indirizzo 0 con le
-rilocazioni conservate e una sezione `.note.p4dos` (versione API minima, stack, flag).
+## Programs and processes
 
-1. Il loader copia i segmenti in PSRAM, applica le rilocazioni assolute (R_RISCV_32, HI20,
-   LO12_I, LO12_S), scrive l'immagine in memoria e invalida le cache.
-2. Crea un task sul core 1 con lo stack richiesto: 32 KB se non indicato, da 8 KB a 4 MB;
-   fino a 32 KB in RAM interna se c'è posto, altrimenti in PSRAM.
-3. Chi lancia il programma resta fermo finché questo non termina (modello DOS: un programma in
-   primo piano, chiamate annidate permesse). Il figlio eredita i canali 0-2 di chi lo lancia.
-4. All'uscita il BIOS libera memoria, file e cartelle rimasti aperti, chiude il modo grafico e
-   ferma suoni e musica del programma.
-5. La callback audio (API 11, `proc_audio_start` / `proc_audio_stop`) è un secondo task del
-   programma sul core 1 a priorità 6 con 16 KB di stack in RAM interna: `snd.c` lo sveglia dopo
-   ogni blocco del mixer (`xTaskNotifyGive`) e lui chiama la callback finché lo stream non ha
-   circa 12 ms di suono. Viene fermato prima di chiudere gli stream e liberare la memoria.
+`bios/main/loader.c`. A program is an ELF32 RISC-V executable (`ET_EXEC`, `EM_RISCV`) linked at
+address 0 with its relocations kept and a `.note.p4dos` section (minimum API version, stack,
+flags). The loader:
 
-### Protezione
+1. checks the ELF header and the note; a program that needs a newer API is refused with
+   *Program needs API version n (this BIOS has m)*;
+2. copies the `PT_LOAD` segments into PSRAM, re-applies the absolute relocations for the load
+   address (`R_RISCV_32`, `HI20`, `LO12_I`, `LO12_S`; PC-relative ones need nothing), writes the
+   image back to memory and drops stale cache lines;
+3. creates a task on core 1, at the caller's priority, with the stack the note asks for: 32 KB
+   by default, clamped to 8 KB-4 MB; stacks up to 32 KB go to internal RAM when there is room,
+   others to PSRAM;
+4. calls `_start(api, argc, argv)` with `argv[0]` set to the program's full path;
+5. blocks the caller until the program ends (DOS model: one program in the foreground, nested
+   `exec` allowed). The child inherits its caller's standard handles 0-2;
+6. at the end closes graphics mode, stops the program's sounds, music, sockets and MIDI reader,
+   frees its memory, and closes the files and directories it left open. Exit codes are 0-255.
 
-| Evento | Risultato |
+The audio callback (API 11) is a second task of the program, on core 1 at priority 6, with a
+16 KB stack in internal RAM: the mixer wakes it after each block and it calls the program's
+callback until the stream holds about 12 ms of sound. It is stopped before the streams are
+closed and the memory freed.
+
+A fuller description of loading is in [OS.md](OS.md#loading-and-relocating-programs).
+
+### Protection
+
+| Event | Result |
 |---|---|
-| eccezione nel codice del programma (puntatore errato, istruzione illegale, salto fuori dal codice) | messaggio con il punto (`crash.ELF+0x2b6`), codice di uscita 255 |
-| stack overflow | intercettato dalla guardia hardware dello stack, codice 255 |
-| Ctrl+Break / tre Ctrl+C | `^Break - X stopped`, codice 254 (rifiutato se il programma è dentro una chiamata al BIOS) |
-| eccezione o stack overflow nella callback audio | il task audio si ferma, il `break_task` porta il task principale all'uscita con codice 255 |
+| exception in the program's code (bad pointer, illegal instruction, jump out of the code) | message with the place (`crash.ELF+0x2b6`), exit code 255 |
+| stack overflow | caught by the hardware stack guard (`Stack overflow at ...`), code 255 |
+| Ctrl+Break / Ctrl+C three times | `^Break - X stopped`, code 254 (refused while the program is inside a BIOS call: press a key or try again) |
+| exception or stack overflow in the audio callback | the audio task stops and the program ends with code 255 |
 
-Non protetto: una scrittura errata in RAM valida del BIOS, un errore dentro una chiamata al
-BIOS (riavvia la scheda). La shell non si può fermare.
+Not covered: a stray write into valid BIOS memory (programs run in machine mode, without
+PMP isolation), and a fault inside a BIOS call made by a program (it restarts the board). The
+kernel itself cannot be stopped.
 
-## Grafica, immagini, suono
+## Graphics, images, sound
 
-- **Grafica** (`gfx.c`): surface in PSRAM allineate a 128 byte; lo schermo del programma viene
-  scalato a 1280×720 dalla PPA in uno dei tre frame buffer e mostrato dal vertical blank
-  successivo (niente tearing, al massimo 60 fps). Il modo `DIRECT` disegna nella memoria video.
-- **Immagini** (`img.c`): JPEG baseline con il decoder hardware, PNG con l'inflate della ROM del
-  chip, BMP; salvataggio in JPEG (encoder hardware) o BMP.
-- **Suono** (`snd.c`, `snd_dec.c`): un task mixer a 44100 Hz stereo con 32 voci, 4 stream dei
-  programmi, uno stream di musica in sottofondo letta da disco e un tono tipo PC speaker.
-  Decodifica WAV, MP3 (minimp3), Ogg Vorbis (stb_vorbis) e FLAC (dr_flac, pubblico dominio o
-  MIT-0; oltre 2 canali tiene i primi due). Volume della musica (`snd_music_volume`) e pausa
-  dei suoni di un programma (`snd_pause`: il mixer salta le sue voci e i suoi stream, la musica
-  aspetta con l'anello pieno) dall'API 9. `kbd.c` tiene lo stato dei tasti USB per `kbd_state`.
-  Volume generale (`snd_volume`, `VOLUME`): 80 all'avvio, sulla curva 1-100 → da -40 a +6 dB del
-  DAC (`esp_codec_dev_set_vol_curve`); la curva predefinita di esp_codec_dev era 0-100 → -50..0 dB
-  e il vecchio 70 dava -15 dB, troppo basso sull'uscita di linea. Callback audio dall'API 11
-  (`snd_audio_start`): vedi il punto 5 dei processi.
+- **Graphics** (`gfx.c`): surfaces in PSRAM, 128-byte aligned; the program's screen is scaled to
+  1280×720 by the PPA into one of three frame buffers and shown from the next vertical blank
+  (no tearing, 60 fps at most). `P4DOS_GFX_DIRECT` draws straight into display memory.
+- **Images** (`img.c`): baseline JPEG with the hardware decoder, PNG with the chip ROM's
+  inflate, BMP; saving to JPEG (hardware encoder) or BMP.
+- **Sound** (`snd.c`, `snd_dec.c`): a mixer task at 44100 Hz stereo with 32 voices, 4 program
+  streams, one background music stream read from disk, and a PC-speaker-like tone. It decodes
+  WAV, MP3 (minimp3), Ogg Vorbis (stb_vorbis) and FLAC (dr_flac; more than 2 channels keeps the
+  first two). Master volume 80 at boot, on a curve from 1 = -40 dB to 100 = +6 dB of the ES8311
+  DAC.
+
+The API is in [API.md](API.md#graphics-api-3).
 
 ## MIDI
 
-`midi.c` usa il driver MIDI host di TinyUSB (`class/midi/midi_host.c`, `CFG_TUH_MIDI 4` in
-`components/tinyusb_host/include/tusb_config.h`). Tutto gira nel task USB (`usb_hid.c`):
+`midi.c` uses TinyUSB's MIDI host driver (up to 4 devices, `CFG_TUH_MIDI 4`). Everything runs in
+the USB task:
 
-- **ingresso**: ogni pacchetto USB-MIDI di 4 byte diventa un `p4dos_midi_t` in un anello di 1024
-  messaggi, con l'ora d'arrivo, la porta e il cavo. La lunghezza viene dal byte di stato (alcuni
-  dispositivi non mettono il CIN giusto); per le SysEx dal CIN. Un anello pieno scarta i nuovi;
-- **uscita**: `midi_write` mette i byte in un anello di 1 KB per porta, e il task USB li passa a
-  `tuh_midi_stream_write` (`midi_poll`, dopo ogni `tuh_task`), perché TinyUSB va chiamato solo
-  dal suo task;
-- **nome**: al collegamento il BIOS chiede la stringa del prodotto (`tuh_descriptor_get_product_string`);
-  finché non arriva il nome è `USB MIDI vid:pid`.
+- **input**: each 4-byte USB-MIDI packet becomes a `p4dos_midi_t` in a ring of 1024 messages,
+  with arrival time, port and cable. The length comes from the status byte (SysEx: from the
+  CIN). Packets whose CIN does not match the status byte are dropped. A full ring drops new
+  messages;
+- **output**: `midi_write` puts bytes into a 1 KB ring per port, which the USB task passes to
+  TinyUSB;
+- **name**: on connection the BIOS asks for the product string; until it arrives the name is
+  `USB MIDI vid:pid`.
 
-**Driver DWC2** (`hcd_dwc2.c`, modo slave): una tastiera MIDI è Full-Speed dietro l'hub
-High-Speed, quindi il suo endpoint bulk IN si interroga con split transaction; finché non si
-preme un tasto risponde NAK a ogni complete split, e il driver riprovava subito: circa 200000
-interrupt al secondo, che lasciavano senza CPU il BIOS (schermo che lampeggia, suono
-distorto). Dopo ogni NAK un bulk IN con split aspetta 8 SOF (1 ms) prima del token
-successivo (`in_wait`, ripreso in `handle_sof_irq`).
+The ring has one reader at a time: the first `midi_read` of a program drops what came before,
+and the end of the program frees the reader.
 
-**Tempi degli split periodici.** La causa principale dei tasti persi o ripetuti era il momento
-in cui partono gli split. Gli start split periodici (tastiera, mouse) ora partono solo nei
-microframe 0-3 del frame (`periodic_split_late`: altrimenti l'endpoint aspetta, tramite
-l'handler del SOF, il primo microframe buono); partiti tardi, il TT non finiva la transazione a
-bassa velocità entro il frame e l'interrogazione finiva in NYET dopo NYET (prima 1 su 5 con il
-limite di 3 NYET). Le interrogazioni bulk con split di un dispositivo inattivo (la tastiera MIDI)
-partono solo nei microframe 6-7, così la loro transazione full-speed non occupa il bus del TT
-mentre serve la tastiera: con la Korg collegata le interrogazioni della tastiera abbandonate sono
-passate dal 15% allo 0,4%. Il limite di NYET di un complete split periodico è 6
-(`HCD_XFER_PERIOD_SPLIT_NYET_MAX` 7, era 3). BMDS (da cui viene questo driver) aveva lo stesso
-problema e lo correggeva con SET_IDLE 500 ms, che la tastiera SiGma 1c4f:007c ignora.
+The bundled DWC2 host driver has P4-DOS changes for full- and low-speed devices behind a
+high-speed hub (split transactions): NAK throttling of idle bulk IN endpoints, scheduling of
+periodic start splits early in the frame, MDATA continuation and retry of complete splits.
+Ctrl+\\ on the serial port prints the USB and MIDI statistics.
 
-Con un dispositivo full-speed attivo sullo stesso Transaction Translator dell'hub (uno solo per
-tutte le porte) il report di 8 byte della tastiera a bassa velocità scavalca spesso il confine
-di un microframe: il complete split restituisce la prima parte con PID **MDATA** e il resto
-arriva con il complete split del microframe dopo. Il driver chiudeva il trasferimento alla
-prima parte (report a pezzi, coda spesso persa: caratteri mancanti, tasti che si ripetono).
-Ora `handle_rxflvl_irq` ricorda il PID di ogni pacchetto e, dopo un MDATA, `handle_channel_in_slave`
-fa un altro complete split per il resto del buffer; se non arriva (NAK, errore, troppi NYET,
-frame overrun) consegna la parte ricevuta, che `usb_hid.c` tratta come un report a pezzi.
-L'interrupt di halt resta abilitato durante la continuazione: un frame overrun ferma il canale
-e senza di esso il trasferimento restava appeso per sempre. Un errore di transazione (XactErr)
-su un complete split periodico fa ripetere il complete split nel microframe dopo (fino a 3
-errori): il TT ha ancora il dato, che il dispositivo considera consegnato; il driver ripartiva
-con uno start split e il dato andava perso (un rilascio perso: il tasto si ripeteva fino al
-tasto seguente, o per sempre). Il dump conta per ogni endpoint periodico gli esiti
-(`kick`, `nak`, `nyet`, `xerr`, `frmor`...). I pacchetti USB MIDI il cui CIN non
-corrisponde al byte di stato vengono scartati (`bad packets`): un pacchetto rovinato dava
-messaggi spuri, per esempio un Program Change. Ctrl+\ sulla seriale stampa anche gli interrupt
-USB al secondo, i canali DWC2 in uso, i PID e le lunghezze dei dati periodici con split, le
-continuazioni MDATA, i report della tastiera interi e a pezzi (con la coda arrivata o persa), i
-dispositivi collegati, le porte MIDI e gli ultimi 16 messaggi MIDI.
+## Network
 
-L'anello ha un lettore alla volta: la prima `midi_read` di un programma scarta quello che è
-arrivato prima (le note suonate mentre c'era la shell), e la fine del programma (`midi_proc_end`)
-libera il lettore. Lo stream audio dà `snd_stream_queued` (API 10) per tenere bassa la latenza.
+`bios/main/net.c`. Ethernet with DHCP, or with the static address of SETUP (applied before the
+link comes up and again at every cable connection; `net_config`, API 12, changes it without a
+restart). With the network up, the clock is set from `pool.ntp.org` at boot and then every hour
+(if Internet Time is enabled). The clock counts UTC; the SETUP time zone gives local time. The
+board has no battery: the clock survives a reset but not a power-off.
 
-## Rete
+`IPCONFIG` in P4-DOS shows link, address source, address, netmask, gateway, DNS, MAC, internet
+time and SSH server state.
 
-`bios/main/net.c` e il componente `wolfssh_server`. Ethernet con DHCP o con l'indirizzo statico
-del SETUP (`apply_static`: DHCP fermato, `esp_netif_set_ip_info` e il DNS, prima del collegamento
-e di nuovo a ogni collegamento del cavo; `net_config`, API 12, lo cambia senza riavviare). Il POST
-mostra quale (`address from DHCP` o `static address ...`). Con la rete l'orologio
-si regola da `pool.ntp.org` all'avvio e poi ogni ora (l'orologio conta in UTC, il fuso del
-SETUP dà l'ora locale).
+Network API for programs (API 8, `bios/main/netapi.c`): DNS with lwIP's `getaddrinfo`, ping with
+a raw ICMP socket, lwIP TCP/UDP sockets in a table of 8 with their owner process (closed when the
+program ends). Every wait inside the BIOS is a `select` in 100 ms steps that checks for
+Ctrl+Break. TCP window 32 KB. No TLS.
 
-Server SSH (wolfSSH, solo SFTP e SCP; niente shell): utente `p4dos`, password `p4dos` di
-default (si cambia nel SETUP). La chiave dell'host e la password stanno nella NVS.
+## SSH server (SFTP and SCP)
 
-- I dischi sono `/C` e `/D` (anche `C:/...` e `D:\...`). `/` è una cartella virtuale che elenca
-  i dischi presenti; un percorso senza disco (`/P4DOS/BIN`) è su C:. La sessione SFTP parte da
-  `/C`.
-- Velocità: circa 1 MB/s verso la SD, 1,4 MB/s in scrittura e 1,6 MB/s in lettura sulla chiavetta.
-- `ls -l` mostra solo i nomi.
+`bios/components/wolfssh_server` (wolfSSH 1.4.20 and wolfCrypt from wolfSSL 5.8.2, both GPLv3).
+The server accepts only SFTP and SCP; there is no shell.
 
-API di rete per i programmi (API 8, `bios/main/netapi.c`): DNS con `getaddrinfo` di lwIP, ping
-con un socket raw ICMP, socket TCP/UDP lwIP in una tabella di 8 con il processo proprietario
-(chiusi da `sock_proc_end` alla fine del programma). I socket sono non bloccanti: ogni attesa è
-una `select` a passi di 100 ms che guarda `proc_break_pending()`, perché Ctrl+Break ferma un
-programma solo mentre esegue il suo codice (il loader segna `break_req` prima di provarci).
-Finestra TCP 32 KB: circa 670 KB/s da un server in Inghilterra.
+| | |
+|---|---|
+| Port | 22 |
+| User | `p4dos` |
+| Password | `p4dos` until one is set in SETUP > Network > SSH Password |
+| Authentication | password only |
+| Host key | ECDSA P-256, generated at the first start and kept in the NVS |
+| Sessions | one at a time (a second client waits) |
+| Banner | `P4-DOS: drives /C (microSD) and /D (USB), e.g. /C/P4DOS/BIN` |
+
+The address comes from DHCP or SETUP; `IPCONFIG` shows it.
+
+**Paths.** The drives are `/C` and `/D` (also `C:/...`, `c:\...`, `D:/...`). `/` is a virtual
+directory listing the drives. A path without a drive (`/P4DOS/BIN`) is on C:, so a folder named
+`C` or `D` at the root of the SD card cannot be reached by name. SFTP sessions start in `/C`.
+Programs go to `/C/P4DOS/BIN`.
 
 ```
-scp HELLO.ELF p4dos@192.168.1.113:/C/P4DOS/BIN/
-sftp p4dos@192.168.1.113
+scp -O HELLO.ELF p4dos@192.168.1.103:/C/P4DOS/BIN/
+sftp p4dos@192.168.1.103
+scp p4dos@192.168.1.103:D:/data.bin .
 ```
 
-## Variabili d'ambiente impostate dal BIOS
+**SCP.** Legacy SCP (`scp -O`) uploads files and directories (`-r`); it cannot download (the
+server answers *download not supported, use sftp*). OpenSSH 9 and later use the SFTP protocol
+for `scp` by default, which can download.
 
-| Variabile | Significato |
+Speed: about 1 MB/s to the SD card, 1.4 MB/s writing and 1.6 MB/s reading on the USB drive.
+
+**Known limitations**
+
+- **Overwriting over SFTP does not shorten the file.** When an existing file is replaced
+  through SFTP (`put` in `sftp`, or `scp` in its default SFTP mode) with a shorter one, the old
+  bytes past the new end remain. Use legacy SCP (`scp -O`), which truncates, or delete the file
+  first (`rm` in `sftp`).
+- `ls -l` in `sftp` shows only the names (no dates or permissions).
+
+## NVS (stored settings)
+
+Everything lives in the `nvs` partition (0x9000, 24 KB), namespace `bios`:
+
+| Key | Type | Content |
+|---|---|---|
+| `setup` | blob | the SETUP record (`bios_setup_t`, version 1) |
+| `keyb` | u8 | the keyboard layout (set from SETUP, `KEYB` or `kbd_layout`) |
+| `sshpass` | string | the SSH password (absent: `p4dos`) |
+| `sshkey` | blob | the SSH host key, DER (generated when absent) |
+
+A `setup` record shorter than the current one (from an older BIOS) keeps the defaults of the
+fields added since. Values out of range are replaced by their defaults. Writing the NVS
+disables the flash cache, so the writer's stack must be in internal RAM: `bios_flash_call` runs
+the write in a short task with an internal stack when the caller (a program such as
+`IPCONFIG /STATIC` or `KEYB`) has its stack in PSRAM.
+
+Erasing the flash (`idf.py erase-flash`) resets all of these, including the host key: SSH
+clients will then warn about a changed host key.
+
+## Environment variables set by the BIOS
+
+| Variable | Meaning |
 |---|---|
-| `COMSPEC` | percorso di KERNEL.ELF, per esempio `C:\P4DOS\KERNEL.ELF` |
-| `P4BOOT` | `CLEAN` (F5, o file di avvio disattivati nel SETUP) oppure `STEP` (F8) |
+| `COMSPEC` | the kernel's path, for example `C:\P4DOS\KERNEL.ELF` |
+| `P4BOOT` | `CLEAN` (F5, or Startup Files disabled in SETUP) or `STEP` (F8) |
 
-## Sorgenti
+## Sources
 
-| File | Contenuto |
+| File | Content |
 |---|---|
-| `main.c` | POST, ordine di avvio |
-| `console.c`, `font_*.c` | console testo, font |
-| `kbd.c`, `usb_hid.c` | tastiera |
+| `main.c` | POST, boot order |
+| `console.c`, `font_*.c` | text console, fonts |
+| `kbd.c`, `usb_hid.c` | keyboard, USB HID |
 | `mouse.c` | mouse |
 | `midi.c` | USB MIDI (API 10) |
-| `disk.c`, `sdcard.c`, `dosfs.c` | dischi e servizi file DOS |
-| `loader.c` | loader ELF, processi, protezione |
-| `api.c` | la tabella delle API |
-| `gfx.c`, `img.c` | grafica e immagini |
-| `snd.c`, `snd_dec.c`, `third_party/` | suono e decoder |
-| `net.c`, `components/wolfssh_server` | rete, NTP, SSH |
-| `netapi.c` | DNS, ping e socket per i programmi (API 8) |
-| `setup.c` | SETUP |
+| `disk.c`, `sdcard.c`, `dosfs.c` | drives and DOS file services |
+| `loader.c` | ELF loader, processes, protection |
+| `api.c` | the API table |
+| `gfx.c`, `img.c` | graphics and images |
+| `snd.c`, `snd_dec.c`, `third_party/` | sound and decoders |
+| `net.c` | Ethernet, NTP |
+| `netapi.c` | DNS, ping and sockets for programs (API 8) |
+| `setup.c` | SETUP, NVS settings |
 | `monitor.c` | monitor |
+| `components/wolfssh_server` | SSH server |
 
-## Compilare e installare
+## Building and flashing
 
-Da Git Bash:
+ESP-IDF 6.1.1 with the ESP32-P4 target. From an ESP-IDF shell:
 
 ```
-MSYSTEM= powershell -NoProfile -ExecutionPolicy Bypass -Command 'Remove-Item env:MSYSTEM -ErrorAction SilentlyContinue; . C:\esp\v6.1.1\esp-idf\export.ps1 *> $null; Set-Location C:\Users\max_s\ESP32-Workspace\p4dos\bios; idf.py -p COM7 build flash'
+cd bios
+idf.py -p PORT build flash
 ```
 
-Il sistema e i programmi si compilano con l'SDK ([API.md](API.md#compilare-un-programma)) e si
-copiano sul disco via SFTP/SCP, con `p4upload.py` o togliendo la scheda.
+On Windows from Git Bash, the ESP-IDF PowerShell environment can be loaded in one line
+(adjust the paths):
+
+```
+MSYSTEM= powershell -NoProfile -ExecutionPolicy Bypass -Command 'Remove-Item env:MSYSTEM -ErrorAction SilentlyContinue; . C:\esp\v6.1.1\esp-idf\export.ps1 *> $null; Set-Location <repo>\bios; idf.py -p COM7 build flash'
+```
+
+The kernel and the programs are built with the SDK ([API.md](API.md#building-a-program)) and
+copied to the disk over SFTP/SCP, with `p4upload.py`, or by moving the card.
