@@ -168,6 +168,11 @@ int main(int argc, char **argv)
 Build it with `p4cc.py`, copy it to `\P4DOS\BIN` and run it by name. The full reference is in
 [docs/API.md](docs/API.md).
 
+Programs can also be written and built on the PC with [ESP32 Studio](https://github.com/falcmax/esp32studio),
+a Windows IDE for ESP-IDF with a *P4-DOS program* project type: it builds with the SDK, shows errors in its
+Problems panel and uploads the `.ELF` to the board over SSH (SCP) or the serial port. On the board itself,
+the `IDE` program builds them with the `CC` compiler.
+
 ## Limitations
 
 - Programs run in machine mode like the BIOS: a stray write into valid BIOS RAM is not caught
