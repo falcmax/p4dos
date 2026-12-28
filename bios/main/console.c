@@ -23,6 +23,8 @@
 #include "bsp/esp-bsp.h"
 #include "bsp/display.h"
 #include "driver/usb_serial_jtag.h"
+#include "esp_async_memcpy.h"
+#include "esp_attr.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "font_8x16.h"
 #include "font_8x8.h"
@@ -56,6 +58,11 @@ static uint8_t s_attr = P4DOS_ATTR(P4DOS_LIGHTGRAY, P4DOS_BLACK);
 static volatile bool s_cursor_on = true;
 static volatile int s_mcx = -1, s_mcy = -1;   /* the mouse pointer cell (mouse.c) */
 static uint32_t s_dirty[3];   /* a bit per row */
+/* Scrolling: the text moves at once, the frame buffer later in the render task, by DMA
+ * (AXI GDMA, PSRAM to PSRAM) and not by drawing every row again: that took ~100 ms of CPU. */
+static volatile int s_scroll_pending;   /* rows the frame buffer has to move up */
+static async_memcpy_handle_t s_mcp;
+static SemaphoreHandle_t s_mcp_done;
 static SemaphoreHandle_t s_lock;
 static QueueHandle_t s_keys;
 static uint8_t *s_fb, *s_fb2, *s_fb3;   /* 2 and 3: graphics mode (gfx.c) */
@@ -168,11 +175,29 @@ static void mark_all(void)
 
 static void scroll_up(void)
 {
+	/* the render task must not be between reading the dirty rows and drawing them */
+	const bool locked = s_render_lock && xSemaphoreTake(s_render_lock, portMAX_DELAY);
 	memmove(s_chr[0], s_chr[1], (size_t)(ROWS - 1) * MAX_COLS);
 	memmove(s_att[0], s_att[1], (size_t)(ROWS - 1) * MAX_COLS);
 	memset(s_chr[ROWS - 1], ' ', COLS);
 	memset(s_att[ROWS - 1], s_attr, COLS);
-	mark_all();
+	if (s_mcp && !s_gfx && s_scroll_pending < ROWS) {
+		/* the rows to draw again move up with the text; the new bottom row is drawn */
+		uint32_t d[3];
+		for (int i = 0; i < 3; i++)
+			d[i] = __atomic_load_n(&s_dirty[i], __ATOMIC_RELAXED);
+		for (int i = 0; i < 3; i++) {
+			uint32_t v = d[i] >> 1;
+			if (i < 2 && (d[i + 1] & 1))
+				v |= 0x80000000u;
+			__atomic_store_n(&s_dirty[i], v, __ATOMIC_RELAXED);
+		}
+		mark(ROWS - 1);
+		s_scroll_pending++;
+	} else
+		mark_all();
+	if (locked)
+		xSemaphoreGive(s_render_lock);
 }
 
 static void newline(void)
@@ -394,6 +419,7 @@ int con_set_mode(int mode)
 	CELL_W = m->cell_w;
 	CELL_H = m->cell_h;
 	TOP = (SCR_H - ROWS * CELL_H) / 2;
+	s_scroll_pending = 0;      /* the screen is cleared and drawn again */
 	if (s_fb) {
 		memset(s_fb, 0, SCR_W * SCR_H * BPP);
 		esp_cache_msync(s_fb, SCR_W * SCR_H * BPP, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
@@ -544,12 +570,37 @@ static void render_row(int r, bool show_cursor)
 	}
 }
 
+static bool IRAM_ATTR mcp_done_cb(async_memcpy_handle_t h, async_memcpy_event_t *e, void *arg)
+{
+	(void)h; (void)e; (void)arg;
+	BaseType_t woken = pdFALSE;
+	xSemaphoreGiveFromISR(s_mcp_done, &woken);
+	return woken == pdTRUE;
+}
+
+/* the text rows of the frame buffer up by n rows (the region below them is left alone) */
+static bool fb_scroll(int n)
+{
+	const size_t stride = (size_t)SCR_W * BPP;
+	uint8_t *dst = s_fb + (size_t)TOP * stride;
+	uint8_t *src = dst + (size_t)n * CELL_H * stride;
+	const size_t len = (size_t)(ROWS - n) * CELL_H * stride;
+	/* forward copy with dst below src: every byte is read before it is overwritten */
+	if (esp_async_memcpy(s_mcp, dst, src, len, mcp_done_cb, NULL) != ESP_OK)
+		return false;
+	if (xSemaphoreTake(s_mcp_done, pdMS_TO_TICKS(500)) != pdTRUE) {
+		ESP_LOGE(TAG, "scroll DMA timed out");
+		return false;
+	}
+	return true;
+}
+
 static void render_task(void *arg)
 {
 	(void)arg;
 	TickType_t last_blink = xTaskGetTickCount();
 	bool blink = true;
-	int cursor_row = -1;
+	int cursor_row = -1, mouse_row = -1;
 	for (;;) {
 		vTaskDelay(pdMS_TO_TICKS(16));
 		if (xTaskGetTickCount() - last_blink >= pdMS_TO_TICKS(250)) {
@@ -560,10 +611,27 @@ static void render_task(void *arg)
 		if (s_gfx)
 			continue;   /* the rows stay dirty: redrawn when text comes back */
 		xSemaphoreTake(s_render_lock, portMAX_DELAY);
+		const int n = s_scroll_pending;
+		if (n) {
+			s_scroll_pending = 0;
+			if (n < ROWS && fb_scroll(n)) {
+				/* the cursor and the mouse pointer moved up with the picture */
+				if (cursor_row >= 0)
+					cursor_row = cursor_row >= n ? cursor_row - n : -1;
+				if (cursor_row >= 0)
+					mark(cursor_row);
+				if (mouse_row >= n)
+					mark(mouse_row - n);   /* the pointer's copy */
+				if (s_mcy >= 0)
+					mark(s_mcy);           /* the pointer drawn again where it is */
+			} else
+				mark_all();
+		}
 		uint32_t d[3];
 		for (int i = 0; i < 3; i++)
 			d[i] = __atomic_exchange_n(&s_dirty[i], 0, __ATOMIC_RELAXED);
 		const int cy = s_y;
+		mouse_row = s_mcy;
 		if (cursor_row >= 0 && cursor_row != cy && cursor_row < ROWS)
 			d[cursor_row >> 5] |= 1u << (cursor_row & 31);   /* erase the old cursor */
 		for (int r = 0; r < ROWS; r++)
@@ -945,8 +1013,18 @@ void con_init(void)
 		esp_cache_msync(s_fb, SCR_W * SCR_H * BPP, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
 		s_hdmi = true;
 		mark_all();
-		/* core 1: away from the USB host interrupt on core 0 */
-		xTaskCreatePinnedToCore(render_task, "con_render", 3072, NULL, 4, NULL, 1);
+		async_memcpy_config_t mc = ASYNC_MEMCPY_DEFAULT_CONFIG();
+		mc.backlog = 2;
+		mc.dma_burst_size = 64;
+		s_mcp_done = xSemaphoreCreateBinary();
+		if (esp_async_memcpy_install_gdma_axi(&mc, &s_mcp) != ESP_OK) {
+			ESP_LOGW(TAG, "no DMA for scrolling: rows drawn again");
+			s_mcp = NULL;
+		}
+		/* core 0, below the USB host (5) and the mixer (7): the programs have core 1 to
+		 * themselves (a full redraw is ~100 ms of CPU; on core 1 at priority 4 it stopped
+		 * the program, and a synthesizer's sound with it) */
+		xTaskCreatePinnedToCore(render_task, "con_render", 3072, NULL, 3, NULL, 0);
 	} else {
 		ESP_LOGE(TAG, "HDMI not available: serial console only");
 	}

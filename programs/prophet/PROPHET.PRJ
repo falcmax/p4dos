@@ -1,0 +1,6 @@
+; PROPHET.PRJ - P4-5 POLYSYNTH, an analog-style polysynth (MIDI, API 10)
+main.c
+engine.c
+patch.c
+ui.c
+-o PROPHET.ELF

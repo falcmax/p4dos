@@ -132,7 +132,18 @@ struct proc {
 	alloc_hdr_t allocs;   /* list head */
 	char name[16];
 	int8_t std[3];        /* standard handles: a file fd, P4DOS_STD_CON or P4DOS_STD_NUL */
+	/* the audio task (snd_audio_start, API 11): the program's callback, on core 1 above it */
+	TaskHandle_t audio_task;
+	StaticTask_t *audio_tcb;
+	uint8_t *audio_stack;
+	void (*audio_fn)(void *);
+	void *audio_arg;
+	volatile bool audio_done;     /* audio_fn returned */
+	volatile bool kill_fault;     /* the audio task crashed: the program ends as crashed */
 };
+
+#define AUDIO_STACK  16384        /* internal RAM: faster than PSRAM for the callback's locals */
+#define AUDIO_PRIO   6
 
 static SemaphoreHandle_t s_mem_lock;
 static TaskHandle_t s_break_task;
@@ -497,6 +508,34 @@ static inline uint32_t stack_top(const proc_t *p)
 	return (((uint32_t)p->stack + STACK_PAD + p->stack_size) & ~15u) - 256;
 }
 
+static void __attribute__((noreturn, used)) audio_fault_main(proc_t *p)
+{
+	/* the audio task stops here; the break task ends the program as crashed */
+	p->kill_fault = true;
+	if (s_break_task)
+		xTaskNotifyGive(s_break_task);
+	for (;;)
+		vTaskSuspend(NULL);
+}
+
+static void __attribute__((naked, noreturn)) audio_fault_tramp(void)
+{
+	__asm__ volatile("mv sp, a1\n"
+	                 "j audio_fault_main\n");
+}
+
+/* a fault in the audio task: noted in p, the task parked on its own stack */
+static void IRAM_ATTR redirect_audio(proc_t *p, RvExcFrame *f, uint32_t cause)
+{
+	p->fault_cause = cause;
+	p->fault_pc = f->mepc;
+	p->fault_tval = f->mtval;
+	p->fault_ra = f->ra;
+	f->mepc = (uint32_t)audio_fault_tramp;
+	f->a0 = (uint32_t)p;
+	f->a1 = (((uint32_t)p->audio_stack + AUDIO_STACK) & ~15u) - 256;
+}
+
 static void IRAM_ATTR redirect(proc_t *p, RvExcFrame *f, uint8_t why)
 {
 	p->faulted = why;
@@ -521,6 +560,11 @@ void IRAM_ATTR __wrap_xt_unhandled_exception(void *frame)
 	    (in_image(p, f->mepc) || (cause <= 2 && in_image(p, f->ra)))) {
 		redirect(p, f, 1);
 		return;   /* the vector restores the frame: execution goes on in proc_fault_tramp */
+	}
+	if (p && !p->faulted && !p->kill_fault && p->audio_task && p->audio_task == xTaskGetCurrentTaskHandle() &&
+	    (in_image(p, f->mepc) || (cause <= 2 && in_image(p, f->ra)))) {
+		redirect_audio(p, f, cause);
+		return;
 	}
 	__real_xt_unhandled_exception(frame);
 }
@@ -547,6 +591,13 @@ void IRAM_ATTR __wrap_panicHandler(void *frame)
 	    (in_image(p, f->mepc) || in_image(p, f->ra))) {
 		assist_debug_hal_sp_mon_disable(core);
 		assist_debug_hal_sp_int_clear(core);
+		/* the audio task's stack is in internal RAM, the program's in PSRAM */
+		const uint32_t sp = f->sp;
+		if (p->audio_stack && !p->kill_fault && sp < (uint32_t)p->audio_stack + AUDIO_STACK &&
+		    sp + 65536 > (uint32_t)p->audio_stack) {
+			redirect_audio(p, f, 3);
+			return;
+		}
 		redirect(p, f, 1);
 		p->fault_cause = 3;   /* reported as a stack overflow */
 		return;
@@ -563,7 +614,29 @@ static void break_task(void *arg)
 	for (;;) {
 		ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 		proc_t *p = s_fg;
-		if (!p || !p->task || !p->parent)
+		if (!p || !p->task)
+			continue;
+		if (p->kill_fault && !p->faulted) {
+			/* its audio task crashed: the program ends, reported as crashed (the fault noted
+			 * by redirect_audio); wherever it is, even inside a BIOS call */
+			for (int i = 0; i < 200 && !p->faulted; i++) {
+				vTaskSuspend(p->task);
+				vTaskDelay(1);
+				RvExcFrame *f = *(RvExcFrame **)p->task;
+				/* in its own code if possible (a BIOS call may hold a lock); after 2 s anyway */
+				if (in_image(p, f->mepc) || i == 199) {
+					p->faulted = 1;
+					f->mepc = (uint32_t)proc_fault_tramp;
+					f->a0 = (uint32_t)p;
+					f->a1 = stack_top(p);
+				}
+				vTaskResume(p->task);
+				if (!p->faulted)
+					vTaskDelay(pdMS_TO_TICKS(10));
+			}
+			continue;
+		}
+		if (!p->parent)
 			continue;   /* the command interpreter itself (started by the BIOS) is not stopped */
 		/* up to 2 s: catch it in its own code, not inside a BIOS call */
 		p->break_req = true;
@@ -591,6 +664,68 @@ bool proc_break_pending(void)
 {
 	const proc_t *p = proc_current();
 	return p && p->break_req;
+}
+
+static void audio_entry(void *arg)
+{
+	proc_t *p = arg;
+	vTaskSetThreadLocalStoragePointer(NULL, TLS_INDEX, p);   /* proc_current() is the program */
+	p->audio_fn(p->audio_arg);
+	p->audio_done = true;
+	for (;;)
+		vTaskSuspend(NULL);   /* deleted by proc_audio_stop */
+}
+
+int proc_audio_start(void (*fn)(void *), void *arg, void **task)
+{
+	proc_t *p = proc_current();
+	if (!p)
+		return -P4DOS_EINVAL;
+	if (p->audio_task)
+		return -P4DOS_EBUSY;
+	p->audio_stack = heap_caps_malloc(AUDIO_STACK, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+	p->audio_tcb = heap_caps_calloc(1, sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+	if (!p->audio_stack || !p->audio_tcb) {
+		heap_caps_free(p->audio_stack);
+		heap_caps_free(p->audio_tcb);
+		p->audio_stack = NULL;
+		p->audio_tcb = NULL;
+		return -P4DOS_ENOMEM;
+	}
+	p->audio_fn = fn;
+	p->audio_arg = arg;
+	p->audio_done = false;
+	p->audio_task = (TaskHandle_t)p->audio_tcb;   /* known before it runs (fault handlers) */
+	if (!xTaskCreateStaticPinnedToCore(audio_entry, "audio", AUDIO_STACK / sizeof(StackType_t), p, AUDIO_PRIO,
+	                                   (StackType_t *)p->audio_stack, p->audio_tcb, 1)) {
+		p->audio_task = NULL;
+		heap_caps_free(p->audio_stack);
+		heap_caps_free(p->audio_tcb);
+		p->audio_stack = NULL;
+		p->audio_tcb = NULL;
+		return -P4DOS_ENOMEM;
+	}
+	if (task)
+		*task = (void *)p->audio_task;
+	return 0;
+}
+
+/* *quit tells audio_fn to return; after 300 ms (a callback stuck in a loop) it is deleted anyway */
+void proc_audio_stop(proc_t *p, volatile bool *quit)
+{
+	if (!p || !p->audio_task)
+		return;
+	if (quit)
+		*quit = true;
+	for (int i = 0; i < 300 && !p->audio_done && !p->kill_fault; i++)
+		vTaskDelay(pdMS_TO_TICKS(1));
+	vTaskDelete(p->audio_task);
+	vTaskDelay(2);   /* off its core for sure before the stack goes */
+	p->audio_task = NULL;
+	heap_caps_free(p->audio_stack);
+	heap_caps_free(p->audio_tcb);
+	p->audio_stack = NULL;
+	p->audio_tcb = NULL;
 }
 
 void proc_break(void)

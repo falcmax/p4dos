@@ -1,4 +1,4 @@
-# P4-DOS API (versione 10)
+# P4-DOS API (versione 11)
 
 Riferimento per chi scrive programmi P4-DOS. L'unico header è `sdk/include/p4dos.h`; il BIOS
 passa al programma il puntatore alla tabella, che il crt0 dell'SDK mette in `p4dos_api`.
@@ -16,6 +16,7 @@ Il BIOS è descritto in [BIOS.md](BIOS.md), la shell in [OS.md](OS.md).
 | 8 | rete: `net_resolve`, `net_ping`, `net_dns`, socket TCP/UDP `sock_*` |
 | 9 | giochi: `kbd_state` (tasti tenuti premuti), `snd_music_volume`, `snd_pause`; musica e suoni FLAC |
 | 10 | MIDI USB: `midi_info`, `midi_read`, `midi_write`; `snd_stream_queued` |
+| 11 | callback audio: `snd_audio_start`, `snd_audio_stop` |
 
 ## Regole dell'ABI
 
@@ -308,7 +309,7 @@ Mixer a 44100 Hz stereo sull'ES8311 (jack). `p4dos_sound_t`: `data` (campioni in
 | `snd_stream_close(st)` | |
 | `snd_music(path, flags)` | musica in sottofondo letta da disco; NULL la ferma; `P4DOS_SND_STATUS` chiede se suona |
 | `snd_tone(freq, ms, volume)` | onda quadra stile PC speaker; freq 0 la ferma |
-| `snd_volume(v)` | volume generale 0-100; -1 chiede |
+| `snd_volume(v)` | volume generale 0-100 (80 all'avvio); -1 chiede. Va da -40 dB (1) a +6 dB (100) sul DAC dell'ES8311, in dB lineari: 80 ≈ -3 dB, 0 muto |
 
 La musica avviata da un programma finisce con il programma; quella della shell continua.
 
@@ -317,6 +318,37 @@ La musica avviata da un programma finisce con il programma; quella della shell c
 | `snd_music_volume(v)` | volume della musica di `snd_music`, 0-100 (100 all'inizio, rimesso a 100 alla fine del programma); -1 chiede |
 | `snd_pause(on)` | 1: le voci, gli stream e la musica del programma restano ferme dove sono (la musica riprende dallo stesso punto); 0 le fa ripartire |
 | `snd_stream_queued(st)` (API 10) | i frame dello stream ancora da suonare (l'anello ne tiene 16384, circa 370 ms a 44100 Hz). Un sintetizzatore scrive solo quando ne restano pochi (per esempio meno di 1024, 23 ms) e così i suoni partono subito |
+
+### Callback audio (API 11)
+
+Invece di riempire lo stream nel ciclo del programma, il BIOS può chiamare una funzione del
+programma ogni volta che serve suono: gira in un **task audio** del programma, sul core 1 con
+priorità sopra quella del programma, così né il disegno dello schermo né la scrittura di un file
+lo interrompono.
+
+| Funzione | Descrizione |
+|---|---|
+| `snd_audio_start(rate, ch, block, cb, user)` | apre uno stream (`rate` 1000-192000, `ch` 1 o 2) e chiama `cb(frames, count, user)` per riempire `block` frame (16-2048, interleaved se stereo) alla volta, finché nello stream ci sono circa 256 frame del mixer più 2 blocchi (con 128 frame a 44100 Hz circa 12 ms di latenza). Restituisce l'handle dello stream o un errore (`-P4DOS_EBUSY` se il programma ne ha già uno). `cb` può essere chiamata già prima che `snd_audio_start` ritorni |
+| `snd_audio_stop(st)` | ferma il task audio (aspetta che `cb` ritorni, al massimo 300 ms) e chiude lo stream; succede anche alla fine del programma |
+
+La callback non deve bloccarsi, stampare, aprire file o allocare memoria: legge solo lo stato
+del programma. Siccome interrompe il ciclo principale in qualunque punto, le note e i cambi
+vanno passati con una coda (un anello scritto dal ciclo e letto dalla callback all'inizio del
+blocco, come in `programs/prophet/engine.c`), non modificando direttamente le strutture che la
+callback usa. Lo stack del task audio è di 16 KB in RAM interna. Un'eccezione o uno stack
+overflow nella callback fermano il programma come un errore nel codice principale (codice 255).
+
+```c
+static void cb(int16_t *f, int n, void *user)
+{
+	for (int i = 0; i < n; i++, phase += 440.0f / 44100.0f)
+		f[i] = phase - (int)phase < 0.5f ? 8000 : -8000;
+}
+...
+int st = p4dos_api->snd_audio_start(44100, 1, 128, cb, NULL);
+...
+p4dos_api->snd_audio_stop(st);
+```
 
 ## Tastiera per i giochi (API 9)
 
@@ -360,9 +392,11 @@ for (int i = 0; i < n; i++)
 		printf("nota %d velocita' %d\n", ev[i].msg[1], ev[i].msg[2]);
 ```
 
-Per suonare le note con poca latenza: uno stream (`snd_stream_open(44100, 1)`) riempito a pezzi
-di 128 frame finché `snd_stream_queued` resta sotto 1024, circa 23 ms (vedi `programs/midi`;
-con 512 ogni tanto lo stream si svuota e si sente un buco).
+Per suonare le note con poca latenza: dall'API 11 la callback audio (`snd_audio_start`, circa
+12 ms, vedi `programs/prophet`); con l'API 10 uno stream (`snd_stream_open(44100, 1)`) riempito
+a pezzi di 128 frame finché `snd_stream_queued` resta sotto 1024, circa 23 ms (vedi
+`programs/midi`; con 512 ogni tanto lo stream si svuota e si sente un buco). Lo scroll della
+console non ferma più i programmi (lo fa il DMA, sul core 0).
 
 ## Rete (API 8)
 
@@ -441,6 +475,7 @@ Non c'è TLS (niente HTTPS).
 | `programs/view` | caricamento di immagini, visualizzatore |
 | `programs/crash` | la protezione dei programmi |
 | `programs/mtest` | gli eventi del mouse (MTEST: li stampa, Esc esce) |
+| `programs/prophet` | P4-5 POLYSYNTH, un sintetizzatore polifonico in quattro sorgenti (`PROPHET.PRJ`, si compila sulla scheda con CC): motore audio in float con polyBLEP e filtro ladder, pannello a celle 160×45 con mouse, banco di programmi su file, MIDI e tastiera del PC (`kbd_state`) |
 | `programs/midi` | MIDI: monitor dei messaggi USB MIDI e sintetizzatore a 16 voci su uno stream a bassa latenza (`midi_read`, `midi_write`, `snd_stream_queued`); si compila anche sulla scheda con CC |
 | `programs/net` | `PING`, `NSLOOKUP`, `WGET`: nomi, ping e un client HTTP con i socket |
 | `programs/ide` | interfaccia a menu, `exec` con `f_redirect` (cattura dell'output di CC), `con_key_mods`, mouse |

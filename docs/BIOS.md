@@ -99,6 +99,12 @@ seriale (le sequenze ANSI e l'UTF-8 sono tradotti nei codici P4-DOS).
 | 2: 160×60 | 8×12 | 8x12 ricavato dal VGA 8x16 |
 | 3: 160×80 | 8×9 | 8x8 ricavato dal VGA 8x16, una riga vuota tra le righe |
 
+Il disegno sullo schermo lo fa un task di render sul core 0 (priorità 3) che ridisegna solo le
+celle cambiate; lo scroll di una riga non ridisegna tutto: sposta il frame buffer in alto con
+il DMA (`esp_async_memcpy`, GDMA AXI, da PSRAM a PSRAM) e disegna solo la riga nuova, quindi chi
+stampa molto non ferma più il core dei programmi (prima il render girava sul core 1 e uno scroll
+costava circa 100 ms di CPU). Se il DMA non c'è, ridisegna tutto lo schermo.
+
 Il carattere `\a` suona un beep (880 Hz). **Stamp** (o Ctrl+] dalla seriale) salva lo schermo,
 testo o grafica, in `C:\SCREEN\SHOTnnnn.JPG`.
 
@@ -162,6 +168,10 @@ rilocazioni conservate e una sezione `.note.p4dos` (versione API minima, stack, 
    primo piano, chiamate annidate permesse). Il figlio eredita i canali 0-2 di chi lo lancia.
 4. All'uscita il BIOS libera memoria, file e cartelle rimasti aperti, chiude il modo grafico e
    ferma suoni e musica del programma.
+5. La callback audio (API 11, `proc_audio_start` / `proc_audio_stop`) è un secondo task del
+   programma sul core 1 a priorità 6 con 16 KB di stack in RAM interna: `snd.c` lo sveglia dopo
+   ogni blocco del mixer (`xTaskNotifyGive`) e lui chiama la callback finché lo stream non ha
+   circa 12 ms di suono. Viene fermato prima di chiudere gli stream e liberare la memoria.
 
 ### Protezione
 
@@ -170,6 +180,7 @@ rilocazioni conservate e una sezione `.note.p4dos` (versione API minima, stack, 
 | eccezione nel codice del programma (puntatore errato, istruzione illegale, salto fuori dal codice) | messaggio con il punto (`crash.ELF+0x2b6`), codice di uscita 255 |
 | stack overflow | intercettato dalla guardia hardware dello stack, codice 255 |
 | Ctrl+Break / tre Ctrl+C | `^Break - X stopped`, codice 254 (rifiutato se il programma è dentro una chiamata al BIOS) |
+| eccezione o stack overflow nella callback audio | il task audio si ferma, il `break_task` porta il task principale all'uscita con codice 255 |
 
 Non protetto: una scrittura errata in RAM valida del BIOS, un errore dentro una chiamata al
 BIOS (riavvia la scheda). La shell non si può fermare.
@@ -187,6 +198,10 @@ BIOS (riavvia la scheda). La shell non si può fermare.
   MIT-0; oltre 2 canali tiene i primi due). Volume della musica (`snd_music_volume`) e pausa
   dei suoni di un programma (`snd_pause`: il mixer salta le sue voci e i suoi stream, la musica
   aspetta con l'anello pieno) dall'API 9. `kbd.c` tiene lo stato dei tasti USB per `kbd_state`.
+  Volume generale (`snd_volume`, `VOLUME`): 80 all'avvio, sulla curva 1-100 → da -40 a +6 dB del
+  DAC (`esp_codec_dev_set_vol_curve`); la curva predefinita di esp_codec_dev era 0-100 → -50..0 dB
+  e il vecchio 70 dava -15 dB, troppo basso sull'uscita di linea. Callback audio dall'API 11
+  (`snd_audio_start`): vedi il punto 5 dei processi.
 
 ## MIDI
 
@@ -206,10 +221,41 @@ BIOS (riavvia la scheda). La shell non si può fermare.
 High-Speed, quindi il suo endpoint bulk IN si interroga con split transaction; finché non si
 preme un tasto risponde NAK a ogni complete split, e il driver riprovava subito: circa 200000
 interrupt al secondo, che lasciavano senza CPU il BIOS (schermo che lampeggia, suono
-distorto). Dopo 4 NAK di fila un bulk IN con split aspetta 8 SOF (1 ms) prima del token
-successivo (`in_wait`, ripreso in `handle_sof_irq`); con la tastiera collegata gli interrupt
-scendono a circa 17000/s. Ctrl+\ sulla seriale stampa anche gli interrupt USB al secondo, i
-dispositivi collegati e le porte MIDI.
+distorto). Dopo ogni NAK un bulk IN con split aspetta 8 SOF (1 ms) prima del token
+successivo (`in_wait`, ripreso in `handle_sof_irq`).
+
+**Tempi degli split periodici.** La causa principale dei tasti persi o ripetuti era il momento
+in cui partono gli split. Gli start split periodici (tastiera, mouse) ora partono solo nei
+microframe 0-3 del frame (`periodic_split_late`: altrimenti l'endpoint aspetta, tramite
+l'handler del SOF, il primo microframe buono); partiti tardi, il TT non finiva la transazione a
+bassa velocità entro il frame e l'interrogazione finiva in NYET dopo NYET (prima 1 su 5 con il
+limite di 3 NYET). Le interrogazioni bulk con split di un dispositivo inattivo (la tastiera MIDI)
+partono solo nei microframe 6-7, così la loro transazione full-speed non occupa il bus del TT
+mentre serve la tastiera: con la Korg collegata le interrogazioni della tastiera abbandonate sono
+passate dal 15% allo 0,4%. Il limite di NYET di un complete split periodico è 6
+(`HCD_XFER_PERIOD_SPLIT_NYET_MAX` 7, era 3). BMDS (da cui viene questo driver) aveva lo stesso
+problema e lo correggeva con SET_IDLE 500 ms, che la tastiera SiGma 1c4f:007c ignora.
+
+Con un dispositivo full-speed attivo sullo stesso Transaction Translator dell'hub (uno solo per
+tutte le porte) il report di 8 byte della tastiera a bassa velocità scavalca spesso il confine
+di un microframe: il complete split restituisce la prima parte con PID **MDATA** e il resto
+arriva con il complete split del microframe dopo. Il driver chiudeva il trasferimento alla
+prima parte (report a pezzi, coda spesso persa: caratteri mancanti, tasti che si ripetono).
+Ora `handle_rxflvl_irq` ricorda il PID di ogni pacchetto e, dopo un MDATA, `handle_channel_in_slave`
+fa un altro complete split per il resto del buffer; se non arriva (NAK, errore, troppi NYET,
+frame overrun) consegna la parte ricevuta, che `usb_hid.c` tratta come un report a pezzi.
+L'interrupt di halt resta abilitato durante la continuazione: un frame overrun ferma il canale
+e senza di esso il trasferimento restava appeso per sempre. Un errore di transazione (XactErr)
+su un complete split periodico fa ripetere il complete split nel microframe dopo (fino a 3
+errori): il TT ha ancora il dato, che il dispositivo considera consegnato; il driver ripartiva
+con uno start split e il dato andava perso (un rilascio perso: il tasto si ripeteva fino al
+tasto seguente, o per sempre). Il dump conta per ogni endpoint periodico gli esiti
+(`kick`, `nak`, `nyet`, `xerr`, `frmor`...). I pacchetti USB MIDI il cui CIN non
+corrisponde al byte di stato vengono scartati (`bad packets`): un pacchetto rovinato dava
+messaggi spuri, per esempio un Program Change. Ctrl+\ sulla seriale stampa anche gli interrupt
+USB al secondo, i canali DWC2 in uso, i PID e le lunghezze dei dati periodici con split, le
+continuazioni MDATA, i report della tastiera interi e a pezzi (con la coda arrivata o persa), i
+dispositivi collegati, le porte MIDI e gli ultimi 16 messaggi MIDI.
 
 L'anello ha un lettore alla volta: la prima `midi_read` di un programma scarta quello che è
 arrivato prima (le note suonate mentre c'era la shell), e la fine del programma (`midi_proc_end`)

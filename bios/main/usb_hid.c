@@ -338,6 +338,8 @@ void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t idx)
 	ESP_LOGI(TAG, "dev %u HID %u: removed", dev_addr, idx);
 }
 
+static uint32_t s_kbd_whole, s_kbd_head, s_kbd_tail, s_kbd_tail_lost;   /* reports, for the dump */
+
 void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t idx, const uint8_t *report, uint16_t len)
 {
 	hid_slot_t *s = slot_find(dev_addr, idx);
@@ -357,6 +359,7 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t idx, const uint8_t *re
 		const uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
 		if (s->part_len && now - s->part_ms > 20) {
 			kbdlog_add('T', s->part, s->part_len);   /* the tail never came */
+			s_kbd_tail_lost++;
 			s->part_len = 0;
 		}
 		if (len < 8) {
@@ -366,11 +369,13 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t idx, const uint8_t *re
 				s->part_len = len;
 				s->part_ms = now;
 				kbdlog_add('H', s->part, 8);
+				s_kbd_head++;
 				keyboard_report(s, s->part, 8);
 			} else if (s->part_len && s->part_len + len <= 8) {   /* tail */
 				memcpy(s->part + s->part_len, report, len);
 				s->part_len = 0;
 				kbdlog_add('C', s->part, 8);
+				s_kbd_tail++;
 				keyboard_report(s, s->part, 8);
 			} else if (len <= 3 && !(report[0] | report[1] | (len > 2 ? report[2] : 0)) && keys_down(s)) {
 				/* an empty tail with its head lost, while keys are held: the keyboard sends a
@@ -388,6 +393,7 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t idx, const uint8_t *re
 			len = 0;   /* handled here */
 		} else {
 			s->part_len = 0;   /* a whole report: any head waiting is old news */
+			s_kbd_whole++;
 		}
 	}
 	if (s && len > 0) {
@@ -561,7 +567,7 @@ extern volatile uint32_t tuh_dwc2_unhandled_halts, tuh_dwc2_unhandled_hcint;
 
 void kbdlog_dump(void)
 {
-	char line[96];
+	char line[200];
 	int n = snprintf(line, sizeof(line), "\r\n=== KBD LOG now %lu ms, xfer ok %lu err %lu, unhandled halts %lu (hcint %lx)\r\n",
 	                 (unsigned long)(esp_timer_get_time() / 1000), (unsigned long)g_hid_xfer_ok,
 	                 (unsigned long)g_hid_xfer_err, (unsigned long)tuh_dwc2_unhandled_halts,
@@ -586,6 +592,27 @@ void kbdlog_dump(void)
 	vTaskDelay(pdMS_TO_TICKS(100));
 	n = snprintf(line, sizeof(line), "USB interrupts: %lu/s (total %lu)\r\n",
 	             (unsigned long)(tuh_dwc2_irqs - i0) * 10, (unsigned long)tuh_dwc2_irqs);
+	con_serial_raw(line, n);
+	extern volatile uint32_t tuh_dwc2_mdata, tuh_dwc2_mdata_fail, tuh_dwc2_csplit_retry;
+	n = snprintf(line, sizeof(line), "Keyboard reports: whole %lu, in pieces %lu (tail came %lu, lost %lu); "
+	             "MDATA splits continued %lu, given up %lu; complete splits retried after an error %lu\r\n",
+	             (unsigned long)s_kbd_whole, (unsigned long)s_kbd_head, (unsigned long)s_kbd_tail,
+	             (unsigned long)s_kbd_tail_lost, (unsigned long)tuh_dwc2_mdata, (unsigned long)tuh_dwc2_mdata_fail,
+	             (unsigned long)tuh_dwc2_csplit_retry);
+	con_serial_raw(line, n);
+	extern volatile uint32_t tuh_dwc2_nyet_giveup, tuh_dwc2_split_delayed;
+	n = snprintf(line, sizeof(line), "Periodic splits given up after too many NYETs: %lu; start splits moved to an early microframe: %lu\r\n",
+	             (unsigned long)tuh_dwc2_nyet_giveup, (unsigned long)tuh_dwc2_split_delayed);
+	con_serial_raw(line, n);
+	extern void tuh_dwc2_dump(void);
+	tuh_dwc2_dump();   /* the channels in use */
+	extern volatile uint32_t tuh_dwc2_dpid[4], tuh_dwc2_dlen[9];
+	n = snprintf(line, sizeof(line), "Periodic split IN data: DATA0 %lu DATA2 %lu DATA1 %lu MDATA %lu; bytes 0-8:",
+	             (unsigned long)tuh_dwc2_dpid[0], (unsigned long)tuh_dwc2_dpid[1], (unsigned long)tuh_dwc2_dpid[2],
+	             (unsigned long)tuh_dwc2_dpid[3]);
+	for (int i = 0; i <= 8; i++)
+		n += snprintf(line + n, sizeof(line) - n, " %lu", (unsigned long)tuh_dwc2_dlen[i]);
+	n += snprintf(line + n, sizeof(line) - n, "\r\n");
 	con_serial_raw(line, n);
 	for (uint8_t a = 1; a <= CFG_TUH_DEVICE_MAX + CFG_TUH_HUB; a++)
 		if (tuh_mounted(a)) {

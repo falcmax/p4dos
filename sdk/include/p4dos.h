@@ -26,10 +26,10 @@ extern "C" {
 #endif
 
 #define P4DOS_API_MAGIC     0x41443450u   /* "P4DA" */
-#define P4DOS_API_VERSION   10  /* 2: net_info, con_mode; 3: graphics, images, sound; 4: f_redirect;
+#define P4DOS_API_VERSION   11  /* 2: net_info, con_mode; 3: graphics, images, sound; 4: f_redirect;
                                  * 5: f_chmod, f_utime; 6: con_key_mods; 7: mouse; 8: sockets, ping;
                                  * 9: kbd_state, snd_music_volume, snd_pause, FLAC;
-                                 * 10: USB MIDI, snd_stream_queued */
+                                 * 10: USB MIDI, snd_stream_queued; 11: snd_audio_start/stop */
 
 /* ---- ELF note identifying a P4-DOS program (section .note.p4dos) ---- */
 #define P4DOS_NOTE_NAME     "P4DOS"
@@ -278,6 +278,11 @@ typedef struct {
 	uint32_t ttl;            /* of the reply */
 	uint32_t bytes;          /* data bytes in the reply */
 } p4dos_ping_t;
+
+/* ---- audio callback (API 11) ----
+ * Called in the program's audio task (core 1, above the program) to fill `count` frames
+ * (interleaved if stereo); it must not block, print or allocate. */
+typedef void (*p4dos_audio_cb_t)(int16_t *frames, int count, void *user);
 
 /* ---- MIDI (API 10) ---- */
 #define P4DOS_MIDI_PORTS    4
@@ -573,6 +578,13 @@ typedef struct p4dos_api {
 	int (*midi_write)(int port, const uint8_t *data, int len);
 	/* stereo frames still to play in the stream (to keep a synthesizer's latency low) */
 	int (*snd_stream_queued)(int stream);
+
+	/* ---- audio callback (API 11) ---- */
+	/* a stream filled by cb, `block` frames (16-2048) at a time, about 12 ms ahead of the
+	 * output (block 128 at 44100 Hz); one per program: the stream handle, or < 0. cb can run
+	 * before this returns. Stopped by snd_audio_stop or at the program's end */
+	int (*snd_audio_start)(int rate, int channels, int block, p4dos_audio_cb_t cb, void *user);
+	void (*snd_audio_stop)(int stream);
 } p4dos_api_t;
 
 #define P4DOS_MODE_80x25    0   /* 16x28 cells: the 8x16 font drawn large */

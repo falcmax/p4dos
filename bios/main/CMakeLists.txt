@@ -4,7 +4,7 @@ idf_component_register(
          "usb_hid.c" "midi.c" "sdcard.c" "font_8x16.c" "font_8x8.c" "font_8x12.c"
          "gfx.c" "img.c" "snd.c" "snd_dec.c" "mouse.c" "netapi.c"
     INCLUDE_DIRS "." "../../sdk/include"
-    PRIV_REQUIRES fatfs esp_timer esp_lcd esp_driver_ppa esp_driver_usb_serial_jtag
+    PRIV_REQUIRES fatfs esp_timer esp_lcd esp_driver_ppa esp_driver_dma esp_driver_usb_serial_jtag
                   esp_driver_gpio esp_driver_jpeg esp_driver_sdmmc sdmmc nvs_flash esp_psram esp_mm
                   hid_ev tinyusb_host usb_msc esp_hw_support esp_system esp_rom spi_flash esp_eth esp_netif esp_event lwip wolfssh_server riscv)
 # the third-party decoders are not warning-clean

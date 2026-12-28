@@ -38,6 +38,7 @@ static midi_port_t s_port[MAX_PORTS];
 static p4dos_midi_t s_rx[RX_RING];
 static volatile uint32_t s_rx_wr, s_rx_rd;
 static volatile uint32_t s_rx_lost;
+static volatile uint32_t s_rx_bad;   /* packets whose CIN does not match the status byte */
 static proc_t *s_reader;
 static portMUX_TYPE s_tx_mux = portMUX_INITIALIZER_UNLOCKED;
 
@@ -107,6 +108,16 @@ void tuh_midi_umount_cb(uint8_t idx)
 static void rx_push(uint8_t port, const uint8_t pk[4])
 {
 	const uint8_t cin = pk[0] & 0x0F;
+	/* a channel message: the CIN is its status nibble (a packet that came damaged, or out of
+	 * step, would otherwise give stray messages, a Program Change among them) */
+	if (cin >= 0x8 && cin <= 0xE && (pk[1] >> 4) != cin) {
+		s_rx_bad++;
+		return;
+	}
+	if (cin < 0x8 && cin >= 0x2 && pk[1] >= 0x80 && pk[1] < 0xF0) {
+		s_rx_bad++;   /* a system CIN with a channel status */
+		return;
+	}
 	int len = msg_len(pk[1]);
 	if (!len) {
 		/* SysEx and the like: the CIN says how many bytes are in the packet */
@@ -249,9 +260,18 @@ void tuh_midi_descriptor_cb(uint8_t idx, const tuh_midi_descriptor_cb_t *d)
 void midi_dump(void)
 {
 	char line[128];
-	int n = snprintf(line, sizeof line, "MIDI: interfaces seen %lu, events %lu, lost %lu\r\n",
-	                 (unsigned long)s_desc_seen, (unsigned long)s_rx_wr, (unsigned long)s_rx_lost);
+	int n = snprintf(line, sizeof line, "MIDI: interfaces seen %lu, events %lu, lost %lu, bad packets %lu\r\n",
+	                 (unsigned long)s_desc_seen, (unsigned long)s_rx_wr, (unsigned long)s_rx_lost,
+	                 (unsigned long)s_rx_bad);
 	con_serial_raw(line, n);
+	/* the last messages */
+	const uint32_t wr = s_rx_wr;
+	for (uint32_t k = wr > 16 ? wr - 16 : 0; k < wr; k++) {
+		const p4dos_midi_t *e = &s_rx[k & (RX_RING - 1)];
+		n = snprintf(line, sizeof line, "  %8lu p%u c%u %02X %02X %02X\r\n", (unsigned long)e->time_ms, e->port, e->cable,
+		             e->msg[0], e->msg[1], e->msg[2]);
+		con_serial_raw(line, n);
+	}
 	for (int i = 0; i < MAX_PORTS; i++)
 		if (s_port[i].mounted) {
 			n = snprintf(line, sizeof line, "  port %d: addr %u %04X:%04X in %u out %u \"%s\"\r\n", i, s_port[i].daddr,

@@ -129,7 +129,11 @@ Le tastiere e i controller USB MIDI si collegano a una porta USB (anche dietro l
 li elenca nella riga `MIDI:`. I programmi leggono i messaggi con `midi_read` e ne mandano con
 `midi_write`. `MIDI` (`programs/midi`) è un monitor dei messaggi con un sintetizzatore a 16
 voci che suona le note con circa 25 ms di latenza (`snd_stream_queued`); il sorgente si compila
-anche sulla scheda: `CC -o MIDIT.ELF MIDI.C`.
+anche sulla scheda: `CC -o MIDIT.ELF MIDI.C`. `PROPHET` (`programs/prophet`, su D: in
+`\PROPHET`) è P4-5 POLYSYNTH, un sintetizzatore polifonico analogico (2 oscillatori, filtro a 4
+poli, poly-mod, 40 programmi) suonabile da MIDI o dalla tastiera del PC, con circa 12 ms di
+latenza grazie alla callback audio dell'API 11 (`snd_audio_start`); si compila sulla scheda con
+`IDE PROPHET.PRJ` e F9 (circa 2 s).
 
 ## Rete e trasferimento file
 
@@ -204,6 +208,7 @@ $PY -I sdk/tools/p4cc.py -o build/FM.ELF programs/fm/fm.c
 $PY -I sdk/tools/p4cc.py -O2 -o build/IDE.ELF programs/ide/ide.c
 $PY -I sdk/tools/p4cc.py -o build/PING.ELF programs/net/ping.c
 $PY -I sdk/tools/p4cc.py -O2 -o build/MIDI.ELF programs/midi/midi.c
+$PY -I sdk/tools/p4cc.py -O2 -o build/PROPHET.ELF programs/prophet/main.c programs/prophet/engine.c programs/prophet/patch.c programs/prophet/ui.c
 $PY -I sdk/tools/p4cc.py -o build/NSLOOKUP.ELF programs/net/nslookup.c
 $PY -I sdk/tools/p4cc.py -o build/WGET.ELF programs/net/wget.c
 $PY -I sdk/tools/p4cc.py -o build/BLOCKS.ELF programs/blocks/main.c programs/blocks/game.c programs/blocks/draw.c programs/blocks/sound.c

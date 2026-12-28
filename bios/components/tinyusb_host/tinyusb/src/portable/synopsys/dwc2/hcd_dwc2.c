@@ -55,8 +55,13 @@ enum {
   HCD_XFER_ERROR_MAX = 3
 };
 
+// P4DOS: was 3. A low-speed keyboard behind the hub's single TT, beside a busy full-speed
+// device (a USB MIDI keyboard), is often answered later: 1 poll in 5 gave up after 3 NYETs, and
+// a report the TT got from the keyboard then was lost (keys missed when typing fast, a release
+// lost: the key repeating). Up to 6 complete splits, in consecutive microframes (the count is
+// 3 bits).
 enum {
-  HCD_XFER_PERIOD_SPLIT_NYET_MAX = 3
+  HCD_XFER_PERIOD_SPLIT_NYET_MAX = 7
 };
 
 //--------------------------------------------------------------------
@@ -111,6 +116,9 @@ typedef struct {
   uint8_t  in_nak;         // P4DOS: the halt being waited for comes from a split bulk IN NAK
   uint8_t  in_nak_count;   // P4DOS: NAKs in a row on that IN
   uint8_t  in_wait;        // P4DOS: SOFs to wait before the next IN token (idle device polled)
+  uint8_t  last_dpid;      // P4DOS: PID of the last IN data packet (GRXSTSP), 3 = MDATA
+  uint8_t  mdata;          // P4DOS: 1 halt then continue the complete split; 2 continuing
+  uint8_t  csplit_err;     // P4DOS: the halt being waited for comes from a XactErr on a periodic complete split
 } hcd_xfer_t;
 
 typedef struct {
@@ -671,6 +679,8 @@ static bool channel_xfer_start(dwc2_regs_t* dwc2, uint8_t ch_id) {
 
   // clear previous state
   xfer->fifo_bytes = 0;
+  xfer->mdata = 0;        // P4DOS
+  xfer->csplit_err = 0;
 
   // hchar: restore but don't enable yet
   if (is_period) {
@@ -748,6 +758,17 @@ static bool channel_xfer_start(dwc2_regs_t* dwc2, uint8_t ch_id) {
 }
 
 // kick-off transfer with an endpoint
+// P4DOS: a periodic start split only in microframes 0-3 (the transfer starts in the next one).
+// Started late in a frame, the hub's TT could not finish the low-speed transaction with the
+// complete splits left in that frame: NYET after NYET, the poll given up (1 in 4 with a busy
+// full-speed device on the TT), and data the keyboard sent then was lost.
+static bool periodic_split_late(const dwc2_regs_t* dwc2, const hcd_endpoint_t* edpt) {
+  if (!edpt->hcsplt_bm.split_en || !channel_is_periodic(edpt->hcchar)) return false;
+  return ((dwc2->hfnum + 1) & 7) > 3;
+}
+
+volatile uint32_t tuh_dwc2_split_delayed;   // P4DOS: periodic start splits moved to an early microframe
+
 static bool edpt_xfer_kickoff(dwc2_regs_t* dwc2, uint8_t ep_id) {
   uint8_t ch_id = channel_alloc(dwc2);
   TU_ASSERT(ch_id < 16); // all channel are in used
@@ -776,6 +797,16 @@ static bool edpt_xfer_locked(uint8_t rhport, uint8_t dev_addr, uint8_t ep_addr, 
     edpt->hcchar_bm.ep_dir = ep_dir;
   }
 
+  if (periodic_split_late(dwc2, edpt)) {
+    // P4DOS: to the next early microframe, through the SOF handler
+    tuh_dwc2_split_delayed++;
+    edpt->uframe_countdown = 1;
+    if (0 == (dwc2->gintmsk & GINTMSK_SOFM)) {
+      dwc2->gintsts = GINTSTS_SOF;
+      dwc2->gintmsk |= GINTMSK_SOFM;
+    }
+    return true;
+  }
   return edpt_xfer_kickoff(dwc2, ep_id);
 }
 
@@ -844,6 +875,8 @@ static bool edpt_clear_stall_locked(uint8_t rhport, uint8_t dev_addr, uint8_t ep
 // HCD Event Handler
 //--------------------------------------------------------------------
 
+volatile uint32_t tuh_dwc2_nyet_giveup;   // P4DOS: periodic splits given up after too many NYETs
+
 // retry an IN transfer, channel must be halted
 static void channel_xfer_in_retry(dwc2_regs_t* dwc2, uint8_t ch_id, uint32_t hcint) {
   hcd_xfer_t* xfer = &_hcd_data.xfer[ch_id];
@@ -860,11 +893,15 @@ static void channel_xfer_in_retry(dwc2_regs_t* dwc2, uint8_t ch_id, uint32_t hci
       if (xfer->period_split_nyet_count < HCD_XFER_PERIOD_SPLIT_NYET_MAX) {
         hcchar.odd_frame = 1 - (dwc2->hfnum & 1); // transfer on next frame
         channel->hcchar = hcchar.value;
+        if (xfer->mdata) {
+          channel->hcintmsk |= HCINT_HALTED;   // P4DOS: see the MDATA continuation
+        }
         channel_send_in_token(dwc2, channel);
         return;
       } else {
         // too many NYET, de-allocate channel with below code
         xfer->period_split_nyet_count = 0;
+        tuh_dwc2_nyet_giveup++;   // P4DOS
       }
     }
 
@@ -912,6 +949,8 @@ TU_ATTR_ALWAYS_INLINE static inline void print_hcint(uint32_t hcint) {
 #endif
 
 #if CFG_TUH_DWC2_SLAVE_ENABLE
+volatile uint32_t tuh_dwc2_dpid[4], tuh_dwc2_dlen[9];
+
 static void handle_rxflvl_irq(uint8_t rhport) {
   dwc2_regs_t* dwc2 = DWC2_REG(rhport);
 
@@ -931,6 +970,14 @@ static void handle_rxflvl_irq(uint8_t rhport) {
         tu_hwfifo_read(dwc2->fifo[0], edpt->buffer + xfer->xferred_bytes, byte_count, NULL);
         xfer->xferred_bytes += byte_count;
         xfer->fifo_bytes = byte_count;
+      }
+      xfer->last_dpid = (uint8_t) grxstsp.dpid;
+      {
+        const dwc2_channel_t* ch = &dwc2->channel[ch_id];
+        if ((ch->hcsplt & HCSPLT_SPLITEN) && channel_is_periodic(ch->hcchar)) {
+          tuh_dwc2_dpid[grxstsp.dpid & 3]++;   // P4DOS: PIDs of periodic split IN data, for the dump
+          tuh_dwc2_dlen[byte_count > 8 ? 8 : byte_count]++;
+        }
       }
       break;
     }
@@ -1013,6 +1060,8 @@ static bool handle_txfifo_empty(dwc2_regs_t* dwc2, bool is_periodic) {
   return false; // no channel has pending data
 }
 
+volatile uint32_t tuh_dwc2_mdata, tuh_dwc2_mdata_fail, tuh_dwc2_csplit_retry;   // P4DOS: MDATA complete splits continued / given up
+
 static bool handle_channel_in_slave(dwc2_regs_t* dwc2, uint8_t ch_id, uint32_t hcint) {
   hcd_xfer_t* xfer = &_hcd_data.xfer[ch_id];
   dwc2_channel_t* channel = &dwc2->channel[ch_id];
@@ -1027,7 +1076,20 @@ static bool handle_channel_in_slave(dwc2_regs_t* dwc2, uint8_t ch_id, uint32_t h
   //   print_hcint(hcint);
   // }
 
+  if (hcint & HCINT_XFER_COMPLETE && hcsplt.split_en && hcsplt.split_compl && xfer->last_dpid == 3 &&
+      channel_is_periodic(channel->hcchar) && xfer->xferred_bytes < edpt->buflen) {
+    // P4DOS: MDATA on a periodic complete split: the hub's TT had only the first part of the
+    // packet (a low-speed report that crossed a microframe, more often with a full-speed device
+    // busy on the same TT). The rest comes with the complete split of the next microframe: the
+    // driver ended the transfer here, and the HID report arrived in two pieces (tail often lost).
+    tuh_dwc2_mdata++;
+    xfer->mdata = 1;
+    channel_disable(dwc2, channel);
+    return false;
+  }
+
   if (hcint & HCINT_XFER_COMPLETE) {
+    xfer->mdata = 0;
     if (edpt->hcchar_bm.ep_num != 0) {
       edpt->next_pid = hctsiz.pid; // save pid (already toggled)
     }
@@ -1050,6 +1112,7 @@ static bool handle_channel_in_slave(dwc2_regs_t* dwc2, uint8_t ch_id, uint32_t h
     } else if (hcint & HCINT_XACT_ERR) {
       xfer->err_count++;
       channel->hcintmsk |= HCINT_ACK;
+      xfer->csplit_err = hcsplt.split_en && hcsplt.split_compl && channel_is_periodic(channel->hcchar);
     } else {
       // nothing to do
     }
@@ -1060,6 +1123,13 @@ static bool handle_channel_in_slave(dwc2_regs_t* dwc2, uint8_t ch_id, uint32_t h
     hcsplt.split_compl = 1;
     channel->hcsplt = hcsplt.value;
     xfer->halted_nyet = 1;
+    channel_disable(dwc2, channel);
+  } else if ((hcint & (HCINT_NAK | HCINT_DATATOGGLE_ERR)) && xfer->mdata) {
+    // P4DOS: the rest of an MDATA packet did not come: hand over the part that did
+    tuh_dwc2_mdata_fail++;
+    xfer->mdata = 0;
+    edpt->next_pid ^= 2;   // DATA0 <-> DATA1: the device had its packet taken by the TT
+    xfer->result = XFER_RESULT_SUCCESS;
     channel_disable(dwc2, channel);
   } else if (hcint & HCINT_NAK) {
     // NAK received, disable channel to flush all posted request and try again
@@ -1105,13 +1175,61 @@ static bool handle_channel_in_slave(dwc2_regs_t* dwc2, uint8_t ch_id, uint32_t h
       is_done      = true;
     } else if (xfer->closing == 1) {
       is_done = true;
-    } else if (xfer->in_nak && ++xfer->in_nak_count >= 4) {
+    } else if (xfer->csplit_err) {
+      // P4DOS: a transaction error on a periodic complete split: the hub's TT may still hold the
+      // data (the device had it ACKed and moved on), so ask for it again in the next microframe.
+      // The driver restarted with a start split instead and the data was lost: a key release
+      // missed, the key repeating until the next one (seen with a busy full-speed device on the TT).
+      tuh_dwc2_csplit_retry++;
+      xfer->csplit_err = 0;   // only this halt: a NYET halt goes on as before (it looped without this)
+      xfer->halted_nyet = 0;
+      hcsplt.split_compl = 1;
+      channel->hcsplt = hcsplt.value;
+      channel->hcintmsk |= HCINT_HALTED;   // a frame overrun halts it too
+      dwc2_channel_char_t hcchar = {.value = channel->hcchar};
+      hcchar.odd_frame = 1 - (dwc2->hfnum & 1);
+      channel->hcchar = hcchar.value;
+      channel_send_in_token(dwc2, channel);
+    } else if (xfer->mdata == 2 && (xfer->err_count || !xfer->halted_nyet ||
+               xfer->period_split_nyet_count + 1 >= HCD_XFER_PERIOD_SPLIT_NYET_MAX)) {
+      // (a halt with no NYET: a frame overrun, the complete split missed its microframe)
+      // P4DOS: the rest of an MDATA packet did not come: hand over the part that did (a
+      // restart would append a whole new report to it)
+      tuh_dwc2_mdata_fail++;
+      xfer->mdata = 0;
+      xfer->halted_nyet = 0;
+      xfer->period_split_nyet_count = 0;
+      xfer->err_count = 0;
+      edpt->next_pid ^= 2;
+      xfer->result = XFER_RESULT_SUCCESS;
+      is_done = true;
+    } else if (xfer->mdata == 1) {
+      // P4DOS: continue the MDATA packet: another complete split in the next microframe, for
+      // the rest of the buffer, with the PID this packet started with
+      xfer->mdata = 2;
+      dwc2_channel_tsize_t t = {.value = 0};
+      t.pid = edpt->next_pid;
+      t.packet_count = 1;
+      t.xfer_size = edpt->buflen - xfer->xferred_bytes;
+      channel->hctsiz = t.value;
+      hcsplt.split_compl = 1;
+      channel->hcsplt = hcsplt.value;
+      // the halt of a frame overrun must come here too, or the transfer would hang (seen)
+      channel->hcintmsk |= HCINT_NYET | HCINT_HALTED | HCINT_FARME_OVERRUN;
+      dwc2_channel_char_t hcchar = {.value = channel->hcchar};
+      hcchar.odd_frame = 1 - (dwc2->hfnum & 1);
+      channel->hcchar = hcchar.value;
+      channel_send_in_token(dwc2, channel);
+    } else if (xfer->in_nak && ++xfer->in_nak_count >= 1) {
       // P4DOS: a Full-Speed device behind the hub with nothing to send (a MIDI keyboard's bulk IN
       // waiting for a key) NAKs every start/complete split: retrying at once made ~200000
       // interrupts a second, starving the BIOS (sound, video). After 4 NAKs in a row the next
-      // try waits 1 ms (8 SOFs); a busy device still gets its first retries immediately.
+      // try waits 1 ms (8 SOFs). Now after every NAK: the polls also filled the hub's single
+      // Transaction Translator, so a low-speed keyboard's report behind it straddled
+      // microframes and came in pieces (tail often lost: keys missed or repeating). MIDI
+      // takes at most 1 ms more.
       xfer->in_nak = 0;
-      xfer->in_nak_count = 4;
+      xfer->in_nak_count = 1;
       xfer->in_wait = 8;
       if (0 == (dwc2->gintmsk & GINTMSK_SOFM)) {
         dwc2->gintsts = GINTSTS_SOF;
@@ -1470,6 +1588,9 @@ static bool handle_channel_out_dma(dwc2_regs_t* dwc2, uint8_t ch_id, uint32_t hc
 }
 #endif
 
+// P4DOS diag: per endpoint, the interrupt bits of its periodic split IN channels, and kickoffs
+static uint32_t s_epstat[CFG_TUH_DWC2_ENDPOINT_MAX][12];
+
 static void handle_channel_irq(uint8_t rhport, bool in_isr) {
   dwc2_regs_t* dwc2 = DWC2_REG(rhport);
   const bool is_dma = dma_host_enabled(dwc2);
@@ -1484,6 +1605,11 @@ static void handle_channel_irq(uint8_t rhport, bool in_isr) {
 
       const uint32_t hcint = channel->hcint;
       channel->hcint = hcint; // clear interrupt
+      if ((channel->hcsplt & HCSPLT_SPLITEN) && channel_is_periodic(hcchar.value) && xfer->ep_id < CFG_TUH_DWC2_ENDPOINT_MAX) {
+        for (int b = 0; b < 11; b++) {
+          if (hcint & (1u << b)) s_epstat[xfer->ep_id][b]++;
+        }
+      }
 
       bool is_done = false;
       if (is_dma) {
@@ -1523,18 +1649,43 @@ static void handle_channel_irq(uint8_t rhport, bool in_isr) {
 }
 
 // P4DOS diag: print every allocated channel (called from a task on a stuck transfer)
+void con_serial_raw(const char *s, int n);
+
 void tuh_dwc2_dump(void) {
   dwc2_regs_t* dwc2 = DWC2_REG(1);
-  esp_rom_printf("DWC2 rescues=%u gintmsk=%08x gintsts=%08x haintmsk=%08x hnptxsts=%08x hfnum=%08x\n",
-                 tuh_dwc2_nak_rescues, dwc2->gintmsk, dwc2->gintsts, dwc2->haintmsk, dwc2->hnptxsts, dwc2->hfnum);
+  char l[200];
+  int n = snprintf(l, sizeof l, "DWC2 rescues=%u gintmsk=%08lx gintsts=%08lx haintmsk=%08lx hnptxsts=%08lx hptxsts=%08lx hfnum=%08lx\r\n",
+                   (unsigned) tuh_dwc2_nak_rescues, (unsigned long) dwc2->gintmsk, (unsigned long) dwc2->gintsts,
+                   (unsigned long) dwc2->haintmsk, (unsigned long) dwc2->hnptxsts, (unsigned long) dwc2->hptxsts,
+                   (unsigned long) dwc2->hfnum);
+  con_serial_raw(l, n);
   for (uint8_t ch = 0; ch < dwc2_channel_count(dwc2); ch++) {
     hcd_xfer_t* x = &_hcd_data.xfer[ch];
-    if (!x->allocated) continue;
     dwc2_channel_t* c = &dwc2->channel[ch];
+    if (!x->allocated && !(c->hcchar & HCCHAR_CHENA)) continue;
     hcd_endpoint_t* e = &_hcd_data.edpt[x->ep_id];
-    esp_rom_printf("ch%u ep%u chr=%08x int=%08x msk=%08x tsz=%08x spl=%08x res=%u err=%u nakp=%u nakd=%u xb=%u fb=%u buflen=%u ping=%u\n",
-                   ch, x->ep_id, c->hcchar, c->hcint, c->hcintmsk, c->hctsiz, c->hcsplt, x->result, x->err_count,
-                   x->nak_pending, x->nak_deferred, x->xferred_bytes, x->fifo_bytes, e->buflen, e->next_do_ping);
+    n = snprintf(l, sizeof l, "ch%u %s ep%u chr=%08lx int=%08lx msk=%08lx tsz=%08lx spl=%08lx res=%u err=%u nakp=%u nakd=%u xb=%u fb=%u buflen=%u wait=%u mdata=%u dpid=%u\r\n",
+                 ch, x->allocated ? "alloc" : "FREE", x->ep_id, (unsigned long) c->hcchar, (unsigned long) c->hcint,
+                 (unsigned long) c->hcintmsk, (unsigned long) c->hctsiz, (unsigned long) c->hcsplt, x->result, x->err_count,
+                 x->nak_pending, x->nak_deferred, x->xferred_bytes, x->fifo_bytes, e->buflen, x->in_wait, x->mdata, x->last_dpid);
+    con_serial_raw(l, n);
+  }
+  for (uint8_t ep = 0; ep < CFG_TUH_DWC2_ENDPOINT_MAX; ep++) {
+    hcd_endpoint_t* e = &_hcd_data.edpt[ep];
+    if (!e->hcchar_bm.enable) continue;
+    n = snprintf(l, sizeof l, "ep%u dev%u num%u %s type%u mps%u interval%lu countdown%lu closing%u pid%u\r\n", ep,
+                 e->hcchar_bm.dev_addr, e->hcchar_bm.ep_num, e->hcchar_bm.ep_dir ? "IN" : "OUT", e->hcchar_bm.ep_type,
+                 e->hcchar_bm.ep_size, (unsigned long) e->uframe_interval, (unsigned long) e->uframe_countdown,
+                 e->closing, e->next_pid);
+    con_serial_raw(l, n);
+    if (channel_is_periodic(e->hcchar)) {
+      const uint32_t* st = s_epstat[ep];
+      n = snprintf(l, sizeof l, "   kick %lu xfrc %lu halt %lu nak %lu ack %lu nyet %lu xerr %lu bbl %lu frmor %lu dterr %lu stall %lu\r\n",
+                   (unsigned long) st[11], (unsigned long) st[0], (unsigned long) st[1], (unsigned long) st[4],
+                   (unsigned long) st[5], (unsigned long) st[6], (unsigned long) st[7], (unsigned long) st[8],
+                   (unsigned long) st[9], (unsigned long) st[10], (unsigned long) st[3]);
+      con_serial_raw(l, n);
+    }
   }
 }
 
@@ -1554,7 +1705,11 @@ static bool handle_sof_irq(uint8_t rhport, bool in_isr) {
     if (edpt->closing == 0) {
       if (edpt->hcchar_bm.enable && channel_is_periodic(edpt->hcchar) && edpt->uframe_countdown > 0) {
         edpt->uframe_countdown -= tu_min32(ucount, edpt->uframe_countdown);
-        if (edpt->uframe_countdown == 0) {
+        if (edpt->uframe_countdown == 0 && periodic_split_late(dwc2, edpt)) {
+          edpt->uframe_countdown = 1;   // P4DOS: wait for an early microframe
+          tuh_dwc2_split_delayed++;
+        } else if (edpt->uframe_countdown == 0) {
+          s_epstat[ep_id][11]++;
           if (!edpt_xfer_kickoff(dwc2, ep_id)) {
             edpt->uframe_countdown = ucount; // failed to start, try again next frame
           }
@@ -1592,10 +1747,17 @@ static bool handle_sof_irq(uint8_t rhport, bool in_isr) {
       if (xfer->closing || xfer->result != XFER_RESULT_INVALID) {
         xfer->in_wait = 0;
         channel_disable(dwc2, &dwc2->channel[ch_id]);   // its halt completes it
-      } else if (--xfer->in_wait == 0) {
-        channel_send_in_token(dwc2, &dwc2->channel[ch_id]);
-      } else {
+      } else if (xfer->in_wait > 1) {
+        xfer->in_wait--;
         more_isr = true;
+      } else if ((dwc2->hfnum & 7) < 6) {
+        // P4DOS: the poll only in microframes 6-7: earlier the hub's TT runs the low-speed
+        // periodic transactions (start splits in 0-3), and a full-speed bulk transaction on its
+        // bus made them miss the frame (15% of the keyboard's polls given up)
+        more_isr = true;
+      } else {
+        xfer->in_wait = 0;
+        channel_send_in_token(dwc2, &dwc2->channel[ch_id]);
       }
     }
     if (xfer->allocated && xfer->nak_deferred) {

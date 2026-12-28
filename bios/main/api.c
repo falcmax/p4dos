@@ -252,4 +252,6 @@ const p4dos_api_t bios_api = {
 	.midi_read = midi_read,
 	.midi_write = midi_write,
 	.snd_stream_queued = snd_stream_queued,
+	.snd_audio_start = snd_audio_start,
+	.snd_audio_stop = snd_audio_stop,
 };

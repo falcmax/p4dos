@@ -57,6 +57,8 @@ void kbd_state(uint8_t keys[32]);           /* kbd.c: USB keys held (HID usage b
 int snd_music_volume(int volume);           /* snd.c, API 9 */
 void snd_pause(int on);                     /* snd.c, API 9 */
 int snd_stream_queued(int h);               /* snd.c, API 10 */
+int snd_audio_start(int rate, int channels, int block, p4dos_audio_cb_t cb, void *user);   /* API 11 */
+void snd_audio_stop(int h);
 /* ---- midi.c (API 10) ---- */
 int midi_info(int port, p4dos_midi_info_t *info);
 int midi_read(p4dos_midi_t *ev, int max);
@@ -154,6 +156,8 @@ int proc_exec(const char *path, int argc, char **argv);
 void proc_exit(int code) __attribute__((noreturn));
 void proc_break(void);                      /* Ctrl+Break: stop the program in the foreground */
 bool proc_break_pending(void);              /* the current program was asked to stop: BIOS waits return */
+int proc_audio_start(void (*fn)(void *), void *arg, void **task);   /* the program's audio task (snd.c, API 11) */
+void proc_audio_stop(proc_t *p, volatile bool *quit);
 void sock_proc_end(proc_t *p);              /* netapi.c: close the program's sockets */
 void midi_proc_end(proc_t *p);              /* midi.c: the program stops reading MIDI */
 void *proc_alloc(uint32_t size);

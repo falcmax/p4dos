@@ -64,8 +64,22 @@ static esp_codec_dev_handle_t s_codec;
 static SemaphoreHandle_t s_lock;
 static voice_t s_voices[NVOICES];
 static stream_t s_streams[NSTREAMS];
+
+/* audio callback streams (API 11), see snd_audio_start */
+typedef struct {
+	proc_t *owner;
+	int handle, ch, block;
+	uint32_t target;
+	p4dos_audio_cb_t cb;
+	void *user;
+	int16_t *buf;
+	volatile bool quit;
+	TaskHandle_t volatile task;   /* woken by the mixer; NULL once it is being stopped */
+} audio_cb_t;
+
+static audio_cb_t s_cb[MUSIC];
 static sndbuf_t *s_sounds;
-static int s_volume = 70;
+static int s_volume = 80;   /* about -3 dB on the curve set in snd_init */
 
 /* tone */
 static volatile uint32_t s_tone_left;   /* frames */
@@ -168,6 +182,9 @@ static void mixer_task(void *arg)
 				continue;   /* paused: the ring stays full, the writer waits */
 			mix_stream(&s_streams[i], acc, i == MUSIC ? s_music_gain : 256);
 		}
+		for (int i = 0; i < MUSIC; i++)
+			if (s_cb[i].task)
+				xTaskNotifyGive(s_cb[i].task);   /* an audio callback: fill the stream again */
 		xSemaphoreGive(s_lock);
 		if (s_tone_left) {
 			uint32_t n = s_tone_left < CHUNK ? s_tone_left : CHUNK;
@@ -359,6 +376,86 @@ void snd_stream_close(int h)
 	xSemaphoreTake(s_lock, portMAX_DELAY);
 	s_streams[i].open = false;
 	xSemaphoreGive(s_lock);
+}
+
+/* ---------------- audio callback (API 11) ----------------
+ * A stream filled by the program's callback in its audio task (loader.c: core 1, above the
+ * program): the mixer wakes the task after every chunk, and the task calls the callback until
+ * `target` frames are queued, about 12 ms at 44100 Hz with 128-frame blocks. */
+
+
+static void audio_loop(void *arg)
+{
+	audio_cb_t *a = arg;
+	stream_t *st = &s_streams[a->handle & 0xFF];
+	while (!a->quit) {
+		uint32_t q = st->wr - st->rd;
+		while (q < a->target && !a->quit && st->open) {
+			a->cb(a->buf, a->block, a->user);
+			stream_write(st, a->buf, a->block, a->ch, false, NULL);
+			q += a->block;
+		}
+		ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10));
+	}
+}
+
+int snd_audio_start(int rate, int channels, int block, p4dos_audio_cb_t cb, void *user)
+{
+	if (!cb || block < 16 || block > 2048)
+		return -P4DOS_EINVAL;
+	const int h = snd_stream_open(rate, channels);
+	if (h < 0)
+		return h;
+	audio_cb_t *a = &s_cb[h & 0xFF];
+	memset(a, 0, sizeof *a);
+	a->buf = heap_caps_malloc((size_t)block * channels * sizeof(int16_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+	if (!a->buf) {
+		snd_stream_close(h);
+		return -P4DOS_ENOMEM;
+	}
+	a->owner = proc_current();
+	a->handle = h;
+	a->ch = channels;
+	a->block = block;
+	/* what the mixer takes in one chunk (in the stream's frames), and two blocks more */
+	a->target = (uint32_t)((uint64_t)CHUNK * rate / RATE) + 1 + 2 * (uint32_t)block;
+	if (a->target > RING - (uint32_t)block)
+		a->target = RING - block;
+	a->cb = cb;
+	a->user = user;
+	void *t = NULL;
+	const int r = proc_audio_start(audio_loop, a, &t);   /* it may call cb before we return */
+	if (r == 0) {
+		xSemaphoreTake(s_lock, portMAX_DELAY);
+		a->task = (TaskHandle_t)t;
+		xSemaphoreGive(s_lock);
+	}
+	if (r < 0) {
+		heap_caps_free(a->buf);
+		memset(a, 0, sizeof *a);
+		snd_stream_close(h);
+		return r;
+	}
+	return h;
+}
+
+static void audio_stop(audio_cb_t *a)
+{
+	xSemaphoreTake(s_lock, portMAX_DELAY);
+	a->task = NULL;              /* the mixer stops waking it */
+	xSemaphoreGive(s_lock);
+	proc_audio_stop(a->owner, &a->quit);
+	heap_caps_free(a->buf);
+	memset(a, 0, sizeof *a);
+}
+
+void snd_audio_stop(int h)
+{
+	const int i = h & 0xFF;
+	if (h < 0 || i >= MUSIC || !s_cb[i].cb || s_cb[i].owner != proc_current())
+		return;
+	audio_stop(&s_cb[i]);
+	snd_stream_close(h);
 }
 
 /* ---------------- sounds from files ---------------- */
@@ -572,6 +669,9 @@ void snd_proc_end(proc_t *p)
 		music_stop();
 	if (s_music_owner == p)
 		s_music_gain = 256;
+	for (int i = 0; i < MUSIC; i++)
+		if (s_cb[i].cb && s_cb[i].owner == p)
+			audio_stop(&s_cb[i]);   /* its task first: it runs the program's code */
 	xSemaphoreTake(s_lock, portMAX_DELAY);
 	for (int i = 0; i < NVOICES; i++)
 		if (s_voices[i].owner == p)
@@ -604,6 +704,12 @@ void snd_init(void)
 		s_codec = NULL;
 		return;
 	}
+	/* esp_codec_dev's default curve is 0-100 -> -50..0 dB, so the old default 70 was -15 dB
+	 * and everything sounded faint on the line out. 0-100 -> -40..+6 dB instead: the ES8311
+	 * DAC goes to +32 dB, and +6 dB only clips sounds already near full scale. */
+	esp_codec_dev_vol_map_t vmap[2] = { { .vol = 1, .db_value = -40.0f }, { .vol = 100, .db_value = 6.0f } };
+	esp_codec_dev_vol_curve_t curve = { .vol_map = vmap, .count = 2 };
+	esp_codec_dev_set_vol_curve(s_codec, &curve);
 	esp_codec_dev_set_out_vol(s_codec, s_volume);
 	esp_codec_dev_set_out_mute(s_codec, false);
 	xTaskCreatePinnedToCore(mixer_task, "snd_mix", 4096, NULL, 7, NULL, 0);

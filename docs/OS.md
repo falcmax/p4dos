@@ -161,6 +161,7 @@ Programmi esterni nel repository (`programs/`, da copiare in `\P4DOS\BIN`):
 | `GFXDEMO [1-6] [file]` | demo di grafica e suono (primitive, sprite, plasma, PPA, modo diretto, suono) |
 | `PING host [-n n] [-l byte] [-w ms] [-t]` | echo ICMP come in Windows (4 volte, 32 byte; `-t` fino a Esc o Ctrl+C) con le statistiche |
 | `NSLOOKUP nome ...` | il server DNS e l'indirizzo IPv4 di ogni nome |
+| `PROPHET [/BENCH]` | P4-5 POLYSYNTH, sintetizzatore polifonico analogico (vedi sotto); `/BENCH` misura la CPU da 0 a 8 voci |
 | `MIDI [/Q]` | monitor e sintetizzatore USB MIDI: elenca i dispositivi, mostra ogni messaggio (canale, nota, velocità, controller, pitch bend) e le note premute su una tastiera di 5 ottave (C2-C7), e le suona con un sintetizzatore a 16 voci (sustain CC 64, pitch bend ±2 semitoni, modulazione = vibrato, volume CC 7). Tasti: 1-4 forma d'onda (sinusoide, dente di sega, quadra, organo), + e - volume, T nota di prova verso il dispositivo, Spazio spegne tutte le note, Esc esce. La barra del titolo mostra il carico della CPU del sintetizzatore e i buchi (stream rimasto vuoto). `/Q` niente elenco dei messaggi |
 | `WGET url [-O file]` | scarica un file via HTTP (segue i redirect; `-O -` lo mostra a schermo; niente HTTPS); avanzamento in KB e KB/s |
 | `BLOCKS` | gioco a blocchi che cadono (frecce, Su/X e Z ruotano, Spazio fa cadere, C tiene da parte, P pausa, M musica, Esc esce); il record in `BLOCKS.HI` accanto al programma; un file `MUSIC.MP3`, `.OGG` o `.WAV` nella stessa cartella sostituisce la musica sintetizzata (suonato con `snd_music`) |
@@ -168,6 +169,33 @@ Programmi esterni nel repository (`programs/`, da copiare in `\P4DOS\BIN`):
 | `CRASH NULL\|READ\|ILL\|JUMP\|STACK\|LOOP` | prova la protezione dei programmi |
 | `EDIT [file]` | editor di testo a tutto schermo (vedi sotto) |
 | `FM [cartella [cartella]]` | P4 Commander, gestore di file a due pannelli (vedi sotto) |
+
+### PROPHET (P4-5 POLYSYNTH)
+
+Sintetizzatore polifonico con l'architettura dei classici polifonici analogici di fine anni '70
+(sorgenti in `programs/prophet`, sulla scheda in `D:\PROPHET` con `PROPHET.PRJ`). Per voce
+(fino a 8, 5 di serie): oscillatore A (dente di sega e/o impulso con larghezza, hard sync su B),
+oscillatore B (dente di sega, triangolo, impulso, *Lo freq* 7 ottave sotto come LFO per voce,
+tastiera on/off, intonazione fine), rumore, filtro passa-basso a 4 poli risonante (24 dB/ottava,
+fino all'auto-oscillazione) con inviluppo e inseguimento della tastiera, due inviluppi ADSR.
+**Poly-mod**: inviluppo del filtro e oscillatore B modulano a frequenza audio l'intonazione e la
+larghezza di A e il filtro. **Wheel-mod**: LFO globale (triangolo, dente di sega, quadra, casuale)
+mescolato al rumore, con la rotella di modulazione verso le intonazioni, le larghezze e il filtro.
+Glide, unison, velocità verso filtro e volume, pitch bend, drift analogico.
+
+Pannello in modo 160×45: frecce per scegliere, `+` `-` (e `[` `]` di 10, `0`-`9` dallo 0 al
+100%) per cambiare, Invio o Spazio per gli interruttori; il mouse seleziona (un clic sulla barra
+imposta il valore, la rotella lo cambia, con Shift di 10). PgUp/PgDn cambiano programma, F2 lo
+memorizza, F3 lo rinomina, F5 suono iniziale, F6 suono di fabbrica dello slot. Tab: la tastiera
+del PC suona (righe Z-M e Q-P, Sinistra/Destra l'ottava). MIDI: note, velocità, pitch bend,
+modulazione (CC 1), volume (CC 7), sustain (CC 64), program change (mostrato nella riga di stato), cutoff (CC 74), risonanza
+(CC 71), quantità dell'inviluppo (CC 79), attacco (CC 73), rilascio (CC 72). I 40 programmi
+stanno in `PROPHET.BNK` accanto al programma (creato con 12 suoni di fabbrica se manca).
+
+CPU per voce: circa 3% compilato con GCC (p4cc), 9% con CC sulla scheda (5 voci ≈ 45%); la
+riga in basso mostra CPU, buchi dello stream, voci in uso e livello. Con l'API 11 il suono lo fa
+la callback audio del BIOS (circa 12 ms di latenza, non si interrompe mentre si disegna il
+pannello o si salva il banco); con l'API 10 lo fa il ciclo principale (circa 25 ms).
 
 ### EDIT
 

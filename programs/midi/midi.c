@@ -145,7 +145,7 @@ static void render(int16_t *out, int n)
 	}
 	lfo += lfo_step * n;
 	while (lfo >= 1.0f) lfo -= 1.0f;
-	const float g = 0.22f * chvol * volume / 100.0f * 32767.0f;
+	const float g = 0.5f * chvol * volume / 100.0f * 32767.0f;   /* one loud note about -6 dBFS */
 	for (int k = 0; k < n; k++) {
 		float s = mix[k] * g;
 		/* soft limit instead of clipping when many notes are loud */
