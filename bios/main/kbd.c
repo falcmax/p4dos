@@ -384,6 +384,17 @@ static void repeat_task(void *arg)
 	}
 }
 
+static void save_layout(void *arg)
+{
+	(void)arg;
+	nvs_handle_t h;
+	if (nvs_open("bios", NVS_READWRITE, &h) == ESP_OK) {
+		nvs_set_u8(h, "keyb", (uint8_t)s_layout);
+		nvs_commit(h);
+		nvs_close(h);
+	}
+}
+
 int kbd_set_layout(const char *name)
 {
 	int l = -1;
@@ -395,12 +406,7 @@ int kbd_set_layout(const char *name)
 	if (l < 0)
 		return -22;   /* -EINVAL */
 	s_layout = l;
-	nvs_handle_t h;
-	if (nvs_open("bios", NVS_READWRITE, &h) == ESP_OK) {
-		nvs_set_u8(h, "keyb", (uint8_t)l);
-		nvs_commit(h);
-		nvs_close(h);
-	}
+	bios_flash_call(save_layout, NULL);   /* KEYB from a program: its stack may be in PSRAM */
 	return 0;
 }
 

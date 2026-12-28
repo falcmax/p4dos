@@ -1,4 +1,4 @@
-# P4-DOS API (versione 11)
+# P4-DOS API (versione 12)
 
 Riferimento per chi scrive programmi P4-DOS. L'unico header è `sdk/include/p4dos.h`; il BIOS
 passa al programma il puntatore alla tabella, che il crt0 dell'SDK mette in `p4dos_api`.
@@ -17,6 +17,7 @@ Il BIOS è descritto in [BIOS.md](BIOS.md), la shell in [OS.md](OS.md).
 | 9 | giochi: `kbd_state` (tasti tenuti premuti), `snd_music_volume`, `snd_pause`; musica e suoni FLAC |
 | 10 | MIDI USB: `midi_info`, `midi_read`, `midi_write`; `snd_stream_queued` |
 | 11 | callback audio: `snd_audio_start`, `snd_audio_stop` |
+| 12 | indirizzo di rete statico: `net_config` |
 
 ## Regole dell'ABI
 
@@ -227,6 +228,7 @@ vedersi sullo schermo anche con l'uscita rediretta si usa `con_write`.
 | `strerror(err)` | testo di un errore (err > 0) |
 | `kbd_layout(name)`, `kbd_layout_name()` | layout della tastiera `UK`, `IT`, `US` |
 | `net_info(&ni)` (API 2) | stato della rete: flag `P4DOS_NET_ENABLED/LINK/IP/SSH/TIME`, velocità, IP, maschera, gateway, MAC |
+| `net_config(&nc, set)` (API 12) | impostazioni dell'indirizzo: `set` 0 le legge in `nc`, 1 le salva nel SETUP (NVS) e le usa subito (indirizzo statico impostato, o DHCP richiesto di nuovo). `p4dos_net_config_t`: `size`, `ip_static` (0 DHCP, 1 statico), `ip`, `netmask`, `gateway`, `dns` (4 byte ciascuno, il più significativo per primo). `-P4DOS_EINVAL` per un indirizzo non valido, `-P4DOS_EIO` se la NVS non si scrive. Usata da `IPCONFIG /STATIC` e `/DHCP` |
 
 ## Grafica (API 3)
 
@@ -409,7 +411,7 @@ Senza rete (disattivata, senza cavo o senza indirizzo) le funzioni danno `-P4DOS
 | Funzione | Descrizione |
 |---|---|
 | `net_resolve(host, &ip)` | un nome (DNS) o `"a.b.c.d"`; `-P4DOS_ENOHOST` se il nome non esiste |
-| `net_dns(i)` | il server DNS 0 o 1 avuto dal DHCP; 0 se non c'è |
+| `net_dns(i)` | il server DNS 0 o 1 (dal DHCP, o quello statico del SETUP); 0 se non c'è |
 | `net_ping(ip, seq, bytes, timeout, &r)` | un echo ICMP con `bytes` byte di dati (0-1400); 0 e `p4dos_ping_t` (`ip`, `rtt_us`, `ttl`, `bytes`), o `-P4DOS_ETIMEDOUT`, `-P4DOS_EHOSTUNREACH` |
 | `sock_open(type)`, `sock_close(s)` | `P4DOS_SOCK_TCP` o `P4DOS_SOCK_UDP` |
 | `sock_connect(s, ip, port, timeout)` | TCP: si collega; UDP: fissa il destinatario |

@@ -26,10 +26,11 @@ extern "C" {
 #endif
 
 #define P4DOS_API_MAGIC     0x41443450u   /* "P4DA" */
-#define P4DOS_API_VERSION   11  /* 2: net_info, con_mode; 3: graphics, images, sound; 4: f_redirect;
+#define P4DOS_API_VERSION   12  /* 2: net_info, con_mode; 3: graphics, images, sound; 4: f_redirect;
                                  * 5: f_chmod, f_utime; 6: con_key_mods; 7: mouse; 8: sockets, ping;
                                  * 9: kbd_state, snd_music_volume, snd_pause, FLAC;
-                                 * 10: USB MIDI, snd_stream_queued; 11: snd_audio_start/stop */
+                                 * 10: USB MIDI, snd_stream_queued; 11: snd_audio_start/stop;
+                                 * 12: net_config (static IP address) */
 
 /* ---- ELF note identifying a P4-DOS program (section .note.p4dos) ---- */
 #define P4DOS_NOTE_NAME     "P4DOS"
@@ -252,7 +253,7 @@ typedef struct {
 /* network state (net_info, API 2) */
 #define P4DOS_NET_ENABLED   0x01     /* Ethernet on in the BIOS SETUP */
 #define P4DOS_NET_LINK      0x02     /* cable connected */
-#define P4DOS_NET_IP        0x04     /* address from DHCP */
+#define P4DOS_NET_IP        0x04     /* an address (from DHCP, or static) */
 #define P4DOS_NET_SSH       0x08     /* SSH/SFTP/SCP server running */
 #define P4DOS_NET_TIME      0x10     /* clock set from an internet time server (NTP) */
 typedef struct {
@@ -283,6 +284,14 @@ typedef struct {
  * Called in the program's audio task (core 1, above the program) to fill `count` frames
  * (interleaved if stereo); it must not block, print or allocate. */
 typedef void (*p4dos_audio_cb_t)(int16_t *frames, int count, void *user);
+
+/* network address settings (net_config, API 12), saved with the BIOS SETUP */
+typedef struct {
+	uint32_t size;           /* sizeof(p4dos_net_config_t) */
+	uint8_t ip_static;       /* 0: address from DHCP, 1: the address below */
+	uint8_t reserved[3];
+	uint8_t ip[4], netmask[4], gateway[4], dns[4];   /* most significant byte first */
+} p4dos_net_config_t;
 
 /* ---- MIDI (API 10) ---- */
 #define P4DOS_MIDI_PORTS    4
@@ -585,6 +594,11 @@ typedef struct p4dos_api {
 	 * before this returns. Stopped by snd_audio_stop or at the program's end */
 	int (*snd_audio_start)(int rate, int channels, int block, p4dos_audio_cb_t cb, void *user);
 	void (*snd_audio_stop)(int stream);
+
+	/* ---- network address (API 12) ---- */
+	/* set 0: *cfg filled with the settings; set 1: *cfg saved (BIOS SETUP, NVS) and used at
+	 * once (DHCP started again, or the static address set): 0, or < 0 */
+	int (*net_config)(p4dos_net_config_t *cfg, int set);
 } p4dos_api_t;
 
 #define P4DOS_MODE_80x25    0   /* 16x28 cells: the 8x16 font drawn large */

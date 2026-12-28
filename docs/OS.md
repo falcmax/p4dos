@@ -84,7 +84,7 @@ Un comando interno attaccato al suo argomento è riconosciuto: `CD..`, `CD\`, `D
 | `FIND [/V /C /N /I] "testo" [files]` | righe che contengono il testo: `/V` quelle che non lo contengono, `/C` solo il conteggio, `/N` numeri di riga, `/I` ignora maiuscole e minuscole. Stato di uscita 0 se trovato, 1 se no, 2 per errore |
 | `HELP`, `?` | elenco dei comandi |
 | `IF [NOT] condizione comando` | esegue il comando se la condizione è vera (vedi *File batch*) |
-| `IPCONFIG` | rete: collegamento, indirizzo, maschera, gateway, MAC, ora da internet, server SSH |
+| `IPCONFIG [/STATIC ip [mask [gw [dns]]] \| /DHCP]` | rete: collegamento, origine dell'indirizzo (DHCP o statico), indirizzo, maschera, gateway, DNS, MAC, ora da internet, server SSH. `/STATIC` imposta un indirizzo fisso (maschera predefinita 255.255.255.0, gateway il .1 della rete, DNS = gateway), `/DHCP` torna al DHCP: salvato nel SETUP e usato subito, senza riavvio (API 12) |
 | `KEYB [UK\|IT\|US]` | layout della tastiera |
 | `MD` / `MKDIR dir` | crea una cartella |
 | `MEM` | memoria libera |

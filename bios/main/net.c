@@ -49,6 +49,9 @@ bool net_time_synced(time_t *when)
 	return s_time_ok;
 }
 
+static void ip_up(const esp_netif_ip_info_t *info);
+static void apply_static(void);
+
 static void on_eth(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
 	if (id == ETHERNET_EVENT_CONNECTED) {
@@ -56,6 +59,8 @@ static void on_eth(void *arg, esp_event_base_t base, int32_t id, void *data)
 		esp_eth_ioctl(s_eth, ETH_CMD_G_SPEED, &speed);
 		s_speed = speed == ETH_SPEED_100M ? 100 : 10;
 		s_link = true;
+		if (g_setup.ip_static)
+			apply_static();   /* the address is there as soon as the cable is */
 	} else if (id == ETHERNET_EVENT_DISCONNECTED) {
 		s_link = false;
 		s_have_ip = false;
@@ -63,12 +68,12 @@ static void on_eth(void *arg, esp_event_base_t base, int32_t id, void *data)
 	}
 }
 
-static void on_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
+/* an address, from DHCP or static: the state shown, then the internet time and the SSH server */
+static void ip_up(const esp_netif_ip_info_t *info)
 {
-	const ip_event_got_ip_t *e = data;
-	snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&e->ip_info.ip));
-	snprintf(s_mask, sizeof(s_mask), IPSTR, IP2STR(&e->ip_info.netmask));
-	snprintf(s_gw, sizeof(s_gw), IPSTR, IP2STR(&e->ip_info.gw));
+	snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&info->ip));
+	snprintf(s_mask, sizeof(s_mask), IPSTR, IP2STR(&info->netmask));
+	snprintf(s_gw, sizeof(s_gw), IPSTR, IP2STR(&info->gw));
 	s_have_ip = true;
 	if (g_setup.ntp_enable && !s_sntp) {
 		s_sntp = true;
@@ -81,6 +86,79 @@ static void on_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
 		s_ssh = true;
 		ssh_server_start();
 	}
+}
+
+static void on_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+	const ip_event_got_ip_t *e = data;
+	ip_up(&e->ip_info);
+}
+
+/* the static address of the SETUP (DHCP stopped), and its DNS server */
+static void apply_static(void)
+{
+	if (!s_netif)
+		return;
+	esp_netif_dhcpc_stop(s_netif);   /* ESP_ERR_ESP_NETIF_DHCP_ALREADY_STOPPED is fine */
+	esp_netif_ip_info_t info = { 0 };
+	const uint8_t *a = g_setup.ip, *m = g_setup.netmask, *g = g_setup.gateway, *d = g_setup.dns;
+	IP4_ADDR(&info.ip, a[0], a[1], a[2], a[3]);
+	IP4_ADDR(&info.netmask, m[0], m[1], m[2], m[3]);
+	IP4_ADDR(&info.gw, g[0], g[1], g[2], g[3]);
+	if (esp_netif_set_ip_info(s_netif, &info) != ESP_OK) {
+		ESP_LOGE(TAG, "static address not set");
+		return;
+	}
+	esp_netif_dns_info_t dns = { 0 };
+	dns.ip.type = ESP_IPADDR_TYPE_V4;
+	IP4_ADDR(&dns.ip.u_addr.ip4, d[0], d[1], d[2], d[3]);
+	if (dns.ip.u_addr.ip4.addr)
+		esp_netif_set_dns_info(s_netif, ESP_NETIF_DNS_MAIN, &dns);
+	if (s_link)
+		ip_up(&info);
+}
+
+static bool addr_ok(const uint8_t a[4])
+{
+	return a[0] != 0 && a[0] != 127 && a[0] < 224;
+}
+
+int net_config(p4dos_net_config_t *cfg, int set)
+{
+	if (!cfg || cfg->size < sizeof(*cfg))
+		return -P4DOS_EINVAL;
+	if (!set) {
+		cfg->ip_static = g_setup.ip_static;
+		memset(cfg->reserved, 0, sizeof(cfg->reserved));
+		memcpy(cfg->ip, g_setup.ip, 4);
+		memcpy(cfg->netmask, g_setup.netmask, 4);
+		memcpy(cfg->gateway, g_setup.gateway, 4);
+		memcpy(cfg->dns, g_setup.dns, 4);
+		return 0;
+	}
+	if (cfg->ip_static && (!addr_ok(cfg->ip) || cfg->netmask[0] == 0))
+		return -P4DOS_EINVAL;
+	g_setup.ip_static = cfg->ip_static ? 1 : 0;
+	if (cfg->ip_static) {
+		memcpy(g_setup.ip, cfg->ip, 4);
+		memcpy(g_setup.netmask, cfg->netmask, 4);
+		memcpy(g_setup.gateway, cfg->gateway, 4);
+		memcpy(g_setup.dns, cfg->dns, 4);
+	}
+	if (!setup_store())
+		return -P4DOS_EIO;
+	if (!s_netif)
+		return 0;   /* Ethernet off: used at the next boot with it on */
+	if (g_setup.ip_static) {
+		apply_static();
+	} else {
+		s_have_ip = false;
+		esp_netif_ip_info_t zero = { 0 };
+		esp_netif_dhcpc_stop(s_netif);
+		esp_netif_set_ip_info(s_netif, &zero);
+		esp_netif_dhcpc_start(s_netif);   /* IP_EVENT_ETH_GOT_IP when the server answers */
+	}
+	return 0;
 }
 
 void net_init(void)
@@ -114,6 +192,8 @@ void net_init(void)
 	}
 	esp_eth_ioctl(s_eth, ETH_CMD_G_MAC_ADDR, s_mac);
 	esp_netif_attach(s_netif, esp_eth_new_netif_glue(s_eth));
+	if (g_setup.ip_static)
+		apply_static();   /* before the link: the glue then brings it up without DHCP */
 	esp_event_handler_register(ETH_EVENT, ESP_EVENT_ANY_ID, on_eth, NULL);
 	esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, on_ip, NULL);
 	esp_eth_start(s_eth);

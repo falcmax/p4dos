@@ -99,8 +99,13 @@ typedef struct {
 	uint8_t video_mode;     /* console text mode, con_set_mode() */
 	uint8_t ntp_enable;     /* 1: clock from pool.ntp.org once the network is up */
 	uint8_t time_zone;      /* index into the time zone choices (setup.c) */
+	/* added with API 12 */
+	uint8_t ip_static;      /* 0: address from DHCP, 1: the address below */
+	uint8_t ip[4], netmask[4], gateway[4], dns[4];
 } bios_setup_t;
 extern bios_setup_t g_setup;
+bool setup_store(void);                     /* g_setup -> NVS */
+void bios_flash_call(void (*fn)(void *), void *arg);   /* fn on a task with an internal stack (NVS writes) */
 void setup_load(void);                      /* NVS -> g_setup, defaults if missing */
 void setup_apply(void);                     /* keyboard settings from g_setup */
 uint32_t setup_post_wait_ms(void);
@@ -172,6 +177,7 @@ void net_init(void);                        /* if enabled in Setup; returns at o
 int net_info(p4dos_net_info_t *info);
 bool net_time_synced(time_t *when);         /* clock set by NTP, and when */
 uint32_t net_dns_server(int i);             /* DNS server 0 or 1 (P4DOS_IP order), 0 if none */
+int net_config(p4dos_net_config_t *cfg, int set);   /* net.c, API 12 */
 
 /* ---- netapi.c: names, ping, sockets for programs (API 8) ---- */
 int netapi_resolve(const char *host, uint32_t *ip);

@@ -2297,7 +2297,7 @@ static int cmd_help(void)
 	       "  ECHO [ON|OFF|text]    show text, or turn command echo on/off\n"
 	       "  EXIT                  leave the command interpreter\n"
 	       "  IF [NOT] ERRORLEVEL n|EXIST file|[/I] a==b cmd  run cmd if true\n"
-	       "  IPCONFIG              network address and SSH server\n"
+	       "  IPCONFIG [/STATIC ip [mask [gw [dns]]] | /DHCP]  network address, SSH server\n"
 	       "  KEYB [UK|IT|US]       keyboard layout\n"
 	       "  MD / MKDIR dir        make a directory\n"
 	       "  MEM                   show memory\n"
@@ -2834,6 +2834,83 @@ syntax:
 /* MODE [CON] [COLS=c] [LINES=l] | MODE 160x60 | MODE 80: the console text mode */
 static const struct { int cols, rows; } s_modes[] = { { 80, 25 }, { 160, 45 }, { 160, 60 }, { 160, 80 } };
 
+/* "a.b.c.d" -> 4 bytes; 0 if not an address */
+static int parse_ip(const char *s, uint8_t out[4])
+{
+	for (int i = 0; i < 4; i++) {
+		if (*s < '0' || *s > '9')
+			return 0;
+		unsigned v = 0;
+		int n = 0;
+		while (*s >= '0' && *s <= '9' && n < 4)
+			v = v * 10 + (unsigned)(*s++ - '0'), n++;
+		if (v > 255 || n > 3)
+			return 0;
+		out[i] = (uint8_t)v;
+		if (i < 3 && *s++ != '.')
+			return 0;
+	}
+	return *s == 0;
+}
+
+/* IPCONFIG /STATIC ip [netmask [gateway [dns]]] | /DHCP: saved in the BIOS SETUP, used at once */
+static int cmd_ipconfig_set(int argc, char **argv)
+{
+	if (API->version < 12) {
+		printf("The BIOS has no static address support (API 12)\n");
+		return 1;
+	}
+	p4dos_net_config_t nc = { .size = sizeof(nc) };
+	API->net_config(&nc, 0);
+	if (!strcasecmp(argv[1], "/DHCP") && argc == 2) {
+		nc.ip_static = 0;
+	} else if (!strcasecmp(argv[1], "/STATIC") && argc >= 3 && argc <= 6) {
+		if (!parse_ip(argv[2], nc.ip)) {
+			printf("Not an IP address: %s\n", argv[2]);
+			return 1;
+		}
+		/* defaults: a /24 network, the gateway at .1, the gateway as DNS server */
+		const uint8_t m24[4] = { 255, 255, 255, 0 };
+		memcpy(nc.netmask, m24, 4);
+		if (argc > 3 && !parse_ip(argv[3], nc.netmask)) {
+			printf("Not a netmask: %s\n", argv[3]);
+			return 1;
+		}
+		for (int i = 0; i < 4; i++)
+			nc.gateway[i] = nc.ip[i] & nc.netmask[i];
+		nc.gateway[3] |= 1;
+		if (argc > 4 && !parse_ip(argv[4], nc.gateway)) {
+			printf("Not a gateway address: %s\n", argv[4]);
+			return 1;
+		}
+		memcpy(nc.dns, nc.gateway, 4);
+		if (argc > 5 && !parse_ip(argv[5], nc.dns)) {
+			printf("Not a DNS server address: %s\n", argv[5]);
+			return 1;
+		}
+		nc.ip_static = 1;
+	} else {
+		printf("IPCONFIG                                   the network state\n"
+		       "IPCONFIG /STATIC ip [netmask [gateway [dns]]]  a fixed address (netmask 255.255.255.0,\n"
+		       "                                           gateway .1 of the network, DNS = gateway)\n"
+		       "IPCONFIG /DHCP                             the address from the router again\n"
+		       "Saved in the BIOS SETUP (Network page) and used at once.\n");
+		return 1;
+	}
+	const int r = API->net_config(&nc, 1);
+	if (r < 0) {
+		printf("Not changed (error %d)\n", r);
+		return 1;
+	}
+	if (nc.ip_static)
+		printf("Static address %u.%u.%u.%u, netmask %u.%u.%u.%u, gateway %u.%u.%u.%u, DNS %u.%u.%u.%u: saved\n",
+		       nc.ip[0], nc.ip[1], nc.ip[2], nc.ip[3], nc.netmask[0], nc.netmask[1], nc.netmask[2], nc.netmask[3],
+		       nc.gateway[0], nc.gateway[1], nc.gateway[2], nc.gateway[3], nc.dns[0], nc.dns[1], nc.dns[2], nc.dns[3]);
+	else
+		printf("Address from DHCP: saved, asking the router\n");
+	return 0;
+}
+
 static int cmd_mode(int argc, char **argv)
 {
 	int cols = 0, rows = 0;
@@ -3011,8 +3088,12 @@ static int execute_cmd(char *line)
 		printf("\n");
 		return 0;
 	}
+	if (!strcasecmp(c, "IPCONFIG") && argc > 1)
+		return cmd_ipconfig_set(argc, argv);
 	if (!strcasecmp(c, "IPCONFIG")) {
 		p4dos_net_info_t ni = { .size = sizeof(ni) };
+		p4dos_net_config_t nc = { .size = sizeof(nc) };
+		const int have_cfg = API->version >= 12 && API->net_config(&nc, 0) == 0;
 		if (API->version < 2 || API->net_info(&ni) < 0) {
 			printf("The BIOS has no network support\n");
 			return 1;
@@ -3028,6 +3109,7 @@ static int execute_cmd(char *line)
 			return 1;
 		}
 		printf("   Link speed . . . . . . : %lu Mbps\n", (unsigned long)ni.speed_mbps);
+		printf("   Address from . . . . . : %s\n", have_cfg && nc.ip_static ? "static (IPCONFIG /DHCP for DHCP)" : "DHCP");
 		if (!(ni.flags & P4DOS_NET_IP)) {
 			printf("   IP address . . . . . . : waiting for DHCP\n");
 			return 1;
@@ -3035,6 +3117,12 @@ static int execute_cmd(char *line)
 		printf("   IP address . . . . . . : %s\n", ni.ip);
 		printf("   Subnet mask  . . . . . : %s\n", ni.netmask);
 		printf("   Default gateway  . . . : %s\n", ni.gateway);
+		if (API->version >= 8) {
+			const uint32_t d = API->net_dns(0);
+			if (d)
+				printf("   DNS server . . . . . . : %lu.%lu.%lu.%lu\n", (unsigned long)(d >> 24), (unsigned long)(d >> 16 & 255),
+				       (unsigned long)(d >> 8 & 255), (unsigned long)(d & 255));
+		}
 		printf("   Internet time  . . . . : %s\n", (ni.flags & P4DOS_NET_TIME) ? "clock set from pool.ntp.org" :
 		       "not set (BIOS SETUP, Network page)");
 		if (ni.flags & P4DOS_NET_SSH)

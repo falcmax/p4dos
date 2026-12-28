@@ -16,7 +16,7 @@ Versione: BIOS 0.3, API 6.
 | USB-C seriale (COM7, 115200) | console speculare (colori ANSI, UTF-8) e tastiera |
 | USB host (TinyUSB, anche dietro hub) | tastiera e mouse HID, chiavetta (D:), tastiere e controller USB MIDI |
 | microSD (SDMMC) | disco C: |
-| Ethernet (PHY IP101) | DHCP, NTP, server SSH/SFTP/SCP |
+| Ethernet (PHY IP101) | DHCP o indirizzo statico, NTP, server SSH/SFTP/SCP |
 | ES8311 (jack 3,5 mm) | suono a 44100 Hz stereo |
 | JPEG codec, PPA | decodifica/codifica JPEG, scala, rotazione e blend in hardware |
 
@@ -56,11 +56,18 @@ Si apre con CANC/F2 al POST o con `SETUP` dal monitor; si disegna sempre a 80×2
 | Main | data, ora, fuso orario (con ora legale), modo testo di avvio, informazioni sul sistema |
 | Boot | ordine dei dischi, attesa dei tasti, attesa della chiavetta USB, Quick Boot, file di avvio |
 | Keyboard | layout (UK, IT, US), Num Lock all'avvio, ritardo e velocità di ripetizione |
-| Network | Ethernet, ora da internet, server SSH, password SSH, stato del collegamento |
+| Network | Ethernet, server SSH, ora da internet, modo dell'indirizzo (DHCP o statico) con indirizzo, maschera, gateway e DNS statici, password SSH, stato del collegamento |
 | Exit | salva ed esci, esci senza salvare, valori predefiniti |
 
 Tasti: frecce, Tab, Invio, +/-, F1 aiuto, F9 valori predefiniti, F10 salva ed esci (riavvia),
-Esc esci senza salvare. Le impostazioni stanno nella NVS (namespace `bios`, chiave `setup`).
+Esc esci senza salvare. Negli indirizzi IP Tab, Invio o `.` passano al numero seguente, le cifre
+lo scrivono (tre cifre passano al seguente), +/- lo cambiano, Backspace toglie una cifra. Le
+impostazioni stanno nella NVS (namespace `bios`, chiave `setup`; un record più corto di un BIOS
+precedente tiene i valori predefiniti dei campi nuovi: DHCP, 192.168.1.119/24, gateway e DNS
+192.168.1.1). Scrivere la NVS disattiva la cache, quindi lo stack di chi scrive deve essere in RAM
+interna: `bios_flash_call` fa il lavoro in un task breve con lo stack interno quando chi chiama
+(un programma, per esempio `IPCONFIG /STATIC` o `KEYB`) ha lo stack in PSRAM (prima: assert in
+`cache_utils.c` e riavvio).
 
 ## Monitor
 
@@ -263,7 +270,10 @@ libera il lettore. Lo stream audio dà `snd_stream_queued` (API 10) per tenere b
 
 ## Rete
 
-`bios/main/net.c` e il componente `wolfssh_server`. Ethernet con DHCP; con la rete l'orologio
+`bios/main/net.c` e il componente `wolfssh_server`. Ethernet con DHCP o con l'indirizzo statico
+del SETUP (`apply_static`: DHCP fermato, `esp_netif_set_ip_info` e il DNS, prima del collegamento
+e di nuovo a ogni collegamento del cavo; `net_config`, API 12, lo cambia senza riavviare). Il POST
+mostra quale (`address from DHCP` o `static address ...`). Con la rete l'orologio
 si regola da `pool.ntp.org` all'avvio e poi ogni ora (l'orologio conta in UTC, il fuso del
 SETUP dà l'ora locale).
 

@@ -19,6 +19,7 @@
 #include "esp_heap_caps.h"
 #include "esp_psram.h"
 #include "esp_flash.h"
+#include "esp_memory_utils.h"
 #include "nvs.h"
 #include "ssh_server.h"
 #include "bios.h"
@@ -42,7 +43,13 @@ static const bios_setup_t s_defaults = {
 	.video_mode = 0,
 	.ntp_enable = 1,
 	.time_zone = 2,
+	.ip_static = 0,
+	.ip = { 192, 168, 1, 119 },
+	.netmask = { 255, 255, 255, 0 },
+	.gateway = { 192, 168, 1, 1 },
+	.dns = { 192, 168, 1, 1 },
 };
+static const char *const c_ipmode[] = { "DHCP", "Static" };
 
 /* ---------------- choices ---------------- */
 
@@ -90,6 +97,9 @@ static void sanitize(bios_setup_t *s)
 	s->numlock = !!s->numlock;
 	s->net_enable = !!s->net_enable;
 	s->ssh_enable = !!s->ssh_enable;
+	s->ip_static = !!s->ip_static;
+	if (s->ip_static && (s->ip[0] == 0 || s->netmask[0] == 0))
+		s->ip_static = 0;   /* no usable address: DHCP */
 }
 
 void setup_load(void)
@@ -116,6 +126,48 @@ static bool setup_save(const bios_setup_t *s)
 		return false;
 	bool ok = nvs_set_blob(h, "setup", s, sizeof(*s)) == ESP_OK && nvs_commit(h) == ESP_OK;
 	nvs_close(h);
+	return ok;
+}
+
+/* Writing the flash (NVS) disables the cache: the calling task's stack must be in internal
+ * RAM. A program's may be in PSRAM (seen: IPCONFIG /STATIC, assert in cache_utils.c), so then
+ * the work is done by a short task with an internal stack, the caller waiting for it. */
+typedef struct {
+	void (*fn)(void *);
+	void *arg;
+	TaskHandle_t caller;
+} flash_job_t;
+
+static void flash_job(void *p)
+{
+	flash_job_t *j = p;
+	j->fn(j->arg);
+	xTaskNotifyGive(j->caller);
+	vTaskDelete(NULL);
+}
+
+void bios_flash_call(void (*fn)(void *), void *arg)
+{
+	if (esp_ptr_internal(&fn)) {   /* this stack is internal already */
+		fn(arg);
+		return;
+	}
+	flash_job_t j = { fn, arg, xTaskGetCurrentTaskHandle() };
+	if (xTaskCreatePinnedToCore(flash_job, "flash", 4096, &j, uxTaskPriorityGet(NULL), NULL, 0) != pdPASS)
+		return;
+	ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+}
+
+static void store_job(void *arg)
+{
+	*(bool *)arg = setup_save(&g_setup);
+}
+
+bool setup_store(void)
+{
+	g_setup.version = SETUP_VERSION;
+	bool ok = false;
+	bios_flash_call(store_job, &ok);
 	return ok;
 }
 
@@ -293,14 +345,14 @@ static void i_login(char *o, size_t m)
 
 /* ---------------- pages ---------------- */
 
-typedef enum { IT_GAP, IT_GROUP, IT_INFO, IT_CHOICE, IT_DATE, IT_TIME, IT_ACTION } itype_t;
+typedef enum { IT_GAP, IT_GROUP, IT_INFO, IT_CHOICE, IT_DATE, IT_TIME, IT_ACTION, IT_IPADDR } itype_t;
 enum { ACT_SAVE_EXIT = 1, ACT_DISCARD_EXIT, ACT_DISCARD, ACT_DEFAULTS, ACT_PASSWORD };
 
 typedef struct {
 	itype_t type;
 	const char *label;
 	const char *help;
-	uint8_t *val;
+	uint8_t *val;             /* IT_IPADDR: the 4 bytes */
 	const char *const *choices;
 	int nchoices;
 	void (*info)(char *out, size_t max);
@@ -382,6 +434,17 @@ static const item_t p_net[] = {
 	CHOICE("Internet Time (NTP)", ntp_enable, c_enable,
 	       "Sets the clock from pool.ntp.org when the network is up, then every hour.\n\nThe time "
 	       "zone is on the Main page."),
+	CHOICE("IP Address Mode", ip_static, c_ipmode,
+	       "DHCP: the address comes from the router.\n\nStatic: the board always has the address "
+	       "below, with that netmask, gateway and DNS server (IPCONFIG /STATIC and /DHCP in P4-DOS "
+	       "change it too, at once)."),
+	{ .type = IT_IPADDR, .label = "Static IP Address", .val = s_edit.ip, .help = "The board's address when the mode "
+	  "is Static.\n\nTab or Enter moves between the four numbers, digits type one, + and - change it. "
+	  "Pick one outside the router's DHCP range." },
+	{ .type = IT_IPADDR, .label = "Static Netmask", .val = s_edit.netmask, .help = "Usually 255.255.255.0." },
+	{ .type = IT_IPADDR, .label = "Static Gateway", .val = s_edit.gateway, .help = "The router's address." },
+	{ .type = IT_IPADDR, .label = "Static DNS Server", .val = s_edit.dns, .help = "Usually the router's address too "
+	  "(or 8.8.8.8, 1.1.1.1)." },
 	{ .type = IT_ACTION, .label = "SSH Password", .help = "Sets the password of the user p4dos (until set: "
 	  "p4dos). It is saved with the settings.", .action = ACT_PASSWORD },
 	{ .type = IT_GAP },
@@ -419,10 +482,12 @@ static const page_t s_pages[] = {
 #define NPAGES N(s_pages)
 
 static int s_page, s_sel, s_field;
+static int s_typed;              /* IT_IPADDR: digits typed into the number shown */
 
 static bool selectable(const item_t *it)
 {
-	return it->type == IT_CHOICE || it->type == IT_DATE || it->type == IT_TIME || it->type == IT_ACTION;
+	return it->type == IT_CHOICE || it->type == IT_DATE || it->type == IT_TIME || it->type == IT_ACTION ||
+	       it->type == IT_IPADDR;
 }
 
 /* ---------------- date and time ---------------- */
@@ -519,6 +584,20 @@ static void draw_value(const item_t *it, int y, bool sel)
 			x += strlen(f[i]);
 			if (i < 2)
 				put(x++, y, it->type == IT_DATE ? "/" : ":", A_VALUE);
+		}
+		put(x, y, "]", A_VALUE);
+		break;
+	}
+	case IT_IPADDR: {
+		int x = VX;
+		put(x++, y, "[", A_VALUE);
+		for (int i = 0; i < 4; i++) {
+			char f[4];
+			snprintf(f, sizeof f, "%3u", it->val[i]);
+			put(x, y, f, sel && s_field == i ? A_SEL : A_VALUE);
+			x += 3;
+			if (i < 3)
+				put(x++, y, ".", A_VALUE);
 		}
 		put(x, y, "]", A_VALUE);
 		break;
@@ -811,6 +890,7 @@ static void move_sel(int d)
 	} while (!selectable(&pg->items[i]) && i != s_sel);
 	s_sel = i;
 	s_field = 0;
+	s_typed = 0;
 }
 
 static void save_and_restart(void)
@@ -884,6 +964,28 @@ void setup_run(void)
 		case P4DOS_KEY_TAB:
 			if (it->type == IT_DATE || it->type == IT_TIME)
 				s_field = (s_field + 1) % 3;
+			else if (it->type == IT_IPADDR)
+				s_field = (s_field + 1) % 4, s_typed = 0;
+			break;
+		case '.':
+			if (it->type == IT_IPADDR)
+				s_field = (s_field + 1) % 4, s_typed = 0;
+			break;
+		case P4DOS_KEY_BACKSPACE:
+			if (it->type == IT_IPADDR)
+				it->val[s_field] /= 10, s_typed = 1;
+			break;
+		case '0': case '1': case '2': case '3': case '4':
+		case '5': case '6': case '7': case '8': case '9':
+			if (it->type == IT_IPADDR) {
+				/* typed digits make the number; a fourth digit, or one over 255, starts it again */
+				const int d = k - '0';
+				const int v = s_typed ? it->val[s_field] * 10 + d : d;
+				it->val[s_field] = (uint8_t)(v > 255 || s_typed >= 3 ? d : v);
+				s_typed = v > 255 || s_typed >= 3 ? 1 : s_typed + 1;
+				if (s_typed == 3 && s_field < 3)
+					s_field++, s_typed = 0;   /* three digits: the next number */
+			}
 			break;
 		case '+':
 		case '=':
@@ -897,6 +999,8 @@ void setup_run(void)
 		case P4DOS_KEY_ENTER:
 			if (it->type == IT_DATE || it->type == IT_TIME) {
 				s_field = (s_field + 1) % 3;
+			} else if (it->type == IT_IPADDR) {
+				s_field = (s_field + 1) % 4, s_typed = 0;
 			} else if (it->type == IT_CHOICE) {
 				int r = popup_list(it);
 				if (r >= 0)
@@ -971,6 +1075,8 @@ void setup_run(void)
 				*it->val = (*it->val + change + it->nchoices) % it->nchoices;
 			else if (it->type == IT_DATE || it->type == IT_TIME)
 				change_datetime(it->type == IT_DATE, s_field, change);
+			else if (it->type == IT_IPADDR)
+				it->val[s_field] = (uint8_t)(it->val[s_field] + change), s_typed = 0;
 		}
 		draw_page();
 	}

@@ -126,8 +126,12 @@ void app_main(void)
 	con_puts(kbd_layout_name());
 	con_puts("), serial console on USB-C\n");
 	if (g_setup.net_enable)
-		con_printf("  Network:      Ethernet, address from DHCP%s\n",
-		           g_setup.ssh_enable ? "; SSH/SFTP/SCP server" : "");
+	{
+		char a[40] = "address from DHCP";
+		if (g_setup.ip_static)
+			snprintf(a, sizeof a, "static address %u.%u.%u.%u", g_setup.ip[0], g_setup.ip[1], g_setup.ip[2], g_setup.ip[3]);
+		con_printf("  Network:      Ethernet, %s%s\n", a, g_setup.ssh_enable ? "; SSH/SFTP/SCP server" : "");
+	}
 	show_drive('C', "microSD");
 	if (setup_usb_wait_ms()) {
 		con_puts("  Detecting USB drives...\r");

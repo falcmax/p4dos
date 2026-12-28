@@ -137,7 +137,8 @@ latenza grazie alla callback audio dell'API 11 (`snd_audio_start`); si compila s
 
 ## Rete e trasferimento file
 
-Ethernet (PHY IP101) con indirizzo da DHCP; `IPCONFIG` nella shell mostra collegamento,
+Ethernet (PHY IP101) con indirizzo da DHCP o statico (pagina Network del SETUP, o
+`IPCONFIG /STATIC 192.168.1.119` e `IPCONFIG /DHCP` dalla shell); `IPCONFIG` mostra collegamento,
 indirizzo, MAC e stato del server. Il BIOS ha un server SSH (wolfSSH) che accetta solo SFTP e
 SCP: utente `p4dos`, password predefinita `p4dos` (si cambia nella pagina Network del SETUP).
 I dischi sono `/C` e `/D` (anche `C:/...`, `D:\...`); un percorso senza disco è su C:.
