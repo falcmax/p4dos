@@ -156,11 +156,8 @@ Programs on the `PATH` go to `\P4DOS\BIN` (C: or D:). Three ways:
    shown by `IPCONFIG`:
 
    ```
-   scp -O build/HELLO.ELF p4dos@192.168.1.103:/C/P4DOS/BIN/
+   scp build/HELLO.ELF p4dos@192.168.1.103:/C/P4DOS/BIN/
    ```
-
-   Use `scp -O` (legacy SCP) when overwriting a file: SFTP does not shorten an existing file
-   that is replaced by a shorter one.
 
 2. **Serial port**, through the BIOS monitor (resets the board, CRC-32 checked):
 

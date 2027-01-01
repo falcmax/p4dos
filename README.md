@@ -139,12 +139,11 @@ see [docs/OS.md](docs/OS.md#cc-c-compiler).
    SETUP > Network):
 
    ```
-   scp -O build/HELLO.ELF p4dos@<board-ip>:/C/P4DOS/BIN/
+   scp build/HELLO.ELF p4dos@<board-ip>:/C/P4DOS/BIN/
    sftp p4dos@<board-ip>
    ```
 
-   Use `scp -O` (legacy SCP) to overwrite files: in SFTP mode the server does not shorten a file
-   replaced by a shorter one (see [known limitations](docs/BIOS.md#ssh-server-sftp-and-scp)).
+   See [docs/BIOS.md](docs/BIOS.md#ssh-server-sftp-and-scp) for the paths and the limitations.
 
 The serial console (USB-C, 115200 baud) mirrors the screen and accepts keys: typing a program's
 name followed by CR at the prompt runs it.
@@ -183,9 +182,8 @@ the `IDE` program builds them with the `CC` compiler.
 - FAT12/16/32 only (no exFAT).
 - Graphics: the PPA scales in steps of 1/16; baseline JPEG only; no GIF; an image must fit in
   PSRAM (about 24 MB free).
-- SSH: SFTP and SCP only (no shell), password login only, one session at a time; overwriting a
-  file over SFTP does not shorten it (use `scp -O`); `ls -l` shows only names; legacy SCP cannot
-  download (use SFTP).
+- SSH: SFTP and SCP only (no shell), password login only, one session at a time; `ls -l`
+  shows only names; legacy SCP (`scp -O`) cannot download (use SFTP).
 - No TLS (no HTTPS).
 
 ## Licence

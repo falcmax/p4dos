@@ -2084,6 +2084,21 @@ int wolfSSH_SFTP_RecvOpen(WOLFSSH* ssh, int reqId, byte* data, word32 maxSz)
             }
             ret = WS_BAD_FILE_E;
         }
+#ifdef WOLFSSH_P4DOS
+        /* P4DOS: ESP-IDF's FAT open() ignores O_TRUNC without O_CREAT, which left the tail
+         * of a longer old file */
+        else if ((reason & WOLFSSH_FXF_TRUNC) && (reason & WOLFSSH_FXF_WRITE) &&
+                 !(reason & WOLFSSH_FXF_CREAT) && ftruncate(fd, 0) != 0) {
+            WLOG(WS_LOG_SFTP, "Error truncating file %s", dir);
+            WCLOSE(ssh->fs, fd);
+            res = oer;
+            if (wolfSSH_SFTP_CreateStatus(ssh, WOLFSSH_FTP_FAILURE, reqId, res,
+                    "English", NULL, &outSz) != WS_SIZE_ONLY) {
+                return WS_FATAL_ERROR;
+            }
+            ret = WS_BAD_FILE_E;
+        }
+#endif
     }
 
 #ifdef WOLFSSH_STOREHANDLE

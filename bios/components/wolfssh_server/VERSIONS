@@ -5,5 +5,7 @@ client paths onto /sdcard; wolfssh/src/internal.c wolfSSH_GetPath() normalises t
 path the same way; wolfssh/src/wolfscp.c builds with WOLFSSH_SCP_USER_CALLBACKS.
 wolfssh/src/port.c wPwrite() writes through ssh_server.c p4_sd_pwrite() (cache-aligned
 PSRAM buffer: no internal-RAM bounce buffer for the SD card DMA).
+Search "P4DOS": wolfssh/src/wolfsftp.c applies the size of SETSTAT/FSETSTAT and truncates on
+OPEN with TRUNC but without CREAT (overwriting with a shorter file left the old tail).
 Speed: include/user_settings.h sets WC_NO_CACHE_RESISTANT (the RISC-V default
 WOLFSSL_AES_TOUCH_LINES made AES-GCM ~25x slower) and GCM_TABLE_4BIT.

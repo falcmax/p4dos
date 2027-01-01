@@ -369,7 +369,7 @@ directory listing the drives. A path without a drive (`/P4DOS/BIN`) is on C:, so
 Programs go to `/C/P4DOS/BIN`.
 
 ```
-scp -O HELLO.ELF p4dos@192.168.1.103:/C/P4DOS/BIN/
+scp HELLO.ELF p4dos@192.168.1.103:/C/P4DOS/BIN/
 sftp p4dos@192.168.1.103
 scp p4dos@192.168.1.103:D:/data.bin .
 ```
@@ -382,10 +382,6 @@ Speed: about 1 MB/s to the SD card, 1.4 MB/s writing and 1.6 MB/s reading on the
 
 **Known limitations**
 
-- **Overwriting over SFTP does not shorten the file.** When an existing file is replaced
-  through SFTP (`put` in `sftp`, or `scp` in its default SFTP mode) with a shorter one, the old
-  bytes past the new end remain. Use legacy SCP (`scp -O`), which truncates, or delete the file
-  first (`rm` in `sftp`).
 - `ls -l` in `sftp` shows only the names (no dates or permissions).
 
 ## NVS (stored settings)
