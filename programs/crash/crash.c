@@ -34,12 +34,27 @@ int main(int argc, char **argv)
 	} else if (!strcasecmp(t, "STACK")) {
 		printf("Endless recursion...\n");
 		sink = recurse(0);
+	} else if (!strcasecmp(t, "CON")) {
+		/* the console's lock is held when the bad pointer is read */
+		printf("Passing a bad pointer to con_write...\n");
+		p4dos_api->con_write((const char *)0x10, 16);
+	} else if (!strcasecmp(t, "FILE")) {
+		/* the file system's lock is held when the data is copied to the bad buffer */
+		const char *path = argc > 2 ? argv[2] : "C:\\P4DOS\\KERNEL.ELF";
+		const int fd = p4dos_api->f_open(path, P4DOS_O_RDONLY);
+		if (fd < 0) {
+			printf("Cannot open %s\n", path);
+			return 1;
+		}
+		printf("Reading %s into a bad buffer...\n", path);
+		p4dos_api->f_read(fd, (void *)0x10, 4096);
 	} else if (!strcasecmp(t, "LOOP")) {
 		printf("Endless loop: press Ctrl+Break (or Ctrl+C three times) to stop it\n");
 		for (;;)
 			sink++;
 	} else {
-		printf("CRASH NULL|READ|ILL|JUMP|STACK|LOOP - crashes on purpose\n");
+		printf("CRASH NULL|READ|ILL|JUMP|STACK|CON|FILE|LOOP - crashes on purpose\n"
+		       "  CON, FILE: a bad pointer passed to the BIOS (con_write, f_read [file])\n");
 		return 1;
 	}
 	printf("Still alive?\n");

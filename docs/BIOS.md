@@ -288,10 +288,22 @@ A fuller description of loading is in [OS.md](OS.md#loading-and-relocating-progr
 | stack overflow | caught by the hardware stack guard (`Stack overflow at ...`), code 255 |
 | Ctrl+Break / Ctrl+C three times | `^Break - X stopped`, code 254 (refused while the program is inside a BIOS call: press a key or try again) |
 | exception or stack overflow in the audio callback | the audio task stops and the program ends with code 255 |
+| exception inside a BIOS call made by the program (a bad pointer passed to the API, for example `f_read` into an invalid buffer) | `X crashed: Store access fault in a BIOS call near X+0x492, address 0x00000010 (BIOS pc 0x4ff09ea4)`, code 255 |
 
-Not covered: a stray write into valid BIOS memory (programs run in machine mode, without
-PMP isolation), and a fault inside a BIOS call made by a program (it restarts the board). The
-kernel itself cannot be stopped.
+**Faults inside BIOS calls.** The program is ended where the BIOS code faulted, when that is
+safe: in the program's own task, not inside an interrupt, with interrupts enabled (no critical
+section or spinlock held) and the scheduler running. The mutexes the program's task holds at
+that moment (console, file system, memory lists...) are given back first: every take and give
+of a mutex by a program's task is tracked (`loader.c`, `-Wl,--wrap` of the FreeRTOS queue
+functions, up to 8 at a time). Otherwise, as before, the board restarts with the ESP-IDF panic
+report. The place given is the nearest return address into the program found on its stack:
+the call itself or one just before it (the BIOS has no frame pointers). The BIOS operation is
+left half done: a file being written may be incomplete.
+
+Not covered (the board restarts): a stray write into valid BIOS memory (programs run in
+machine mode, without PMP isolation), a stack overflow inside a BIOS call, any fault inside a
+BIOS call made by the audio callback, and a fault while the BIOS holds a spinlock or has
+interrupts disabled. The kernel itself cannot be stopped.
 
 ## Graphics, images, sound
 

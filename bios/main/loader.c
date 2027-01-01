@@ -17,6 +17,11 @@
  * which moves to the top of the program's stack and exits. Ctrl+Break (or Ctrl+C three times
  * in a second) stops a program the same way: its task is suspended and, when its saved PC is
  * in its own code (never inside a BIOS call, which may hold a lock), redirected.
+ * A fault inside a BIOS call made by the program (a bad pointer passed to the API) ends the
+ * program the same way when it is safe to leave the BIOS code half done: in the program's task,
+ * not in an interrupt, with interrupts enabled (no critical section or spinlock held) and the
+ * scheduler running. The mutexes the task holds are given back first: every take and give of a
+ * mutex by a program's task is tracked (-Wl,--wrap of the queue functions).
  * Not covered: stray writes to valid BIOS memory (no user mode/PMP isolation yet).
  */
 #include <stdio.h>
@@ -38,6 +43,7 @@
 static const char *TAG = "loader";
 
 #define TLS_INDEX       2
+#define MAX_HELD        8
 #define DEFAULT_STACK   (32 * 1024)
 #define MAX_STACK       (4 * 1024 * 1024)
 #define LOAD_ALIGN      4096
@@ -140,6 +146,14 @@ struct proc {
 	void *audio_arg;
 	volatile bool audio_done;     /* audio_fn returned */
 	volatile bool kill_fault;     /* the audio task crashed: the program ends as crashed */
+	/* mutexes the program's task holds (taken inside BIOS calls), given back if it faults there */
+	SemaphoreHandle_t held[MAX_HELD];
+	bool held_rec[MAX_HELD];      /* recursive mutex */
+	uint8_t nheld;
+	bool held_overflow;           /* more than MAX_HELD: a fault inside the BIOS is not recovered */
+	bool fault_in_bios;           /* the fault was inside a BIOS call */
+	uint32_t fault_caller;        /* a return address into the program found on its stack (0 = none):
+	                               * that call, or one just before it (no frame pointers) */
 };
 
 #define AUDIO_STACK  16384        /* internal RAM: faster than PSRAM for the callback's locals */
@@ -475,12 +489,22 @@ static inline bool in_image(const proc_t *p, uint32_t pc)
 	return pc >= (uint32_t)p->image && pc < (uint32_t)p->image + p->image_size;
 }
 
+static void release_held(proc_t *p);
+
 static void __attribute__((noreturn, used)) proc_fault_main(proc_t *p)
 {
+	release_held(p);   /* before the console: its lock may be one of them */
 	con_setattr(P4DOS_ATTR(P4DOS_LIGHTGRAY, P4DOS_BLACK));
 	if (p->faulted == 2) {
 		con_flush_keys();   /* the Ctrl+C presses that asked for it */
 		con_printf("\n^Break - %s stopped\n", p->name);
+	} else if (p->fault_in_bios) {
+		con_printf("\n%s crashed: %s in a BIOS call", p->name, cause_name(p->fault_cause));
+		if (p->fault_caller)
+			con_printf(" near %s+0x%lx", p->name, (unsigned long)(p->fault_caller - (uint32_t)p->image));
+		if (p->fault_cause == 1 || (p->fault_cause >= 4 && p->fault_cause <= 7))
+			con_printf(", address 0x%08lx", (unsigned long)p->fault_tval);
+		con_printf(" (BIOS pc 0x%08lx)\n", (unsigned long)p->fault_pc);
 	} else {
 		if (in_image(p, p->fault_pc))
 			con_printf("\n%s crashed: %s at %s+0x%lx", p->name, cause_name(p->fault_cause), p->name,
@@ -548,6 +572,44 @@ static void IRAM_ATTR redirect(proc_t *p, RvExcFrame *f, uint8_t why)
 	f->a1 = stack_top(p);
 }
 
+/* v is a return address in the program: right after a call (jal/jalr ra, or c.jal/c.jalr) */
+static bool IRAM_ATTR is_return_addr(const proc_t *p, uint32_t v)
+{
+	if ((v & 1) || !in_image(p, v) || v < (uint32_t)p->image + 4)
+		return false;
+	const uint16_t *h = (const uint16_t *)v;
+	const uint32_t ins = h[-2] | (uint32_t)h[-1] << 16;
+	if (((ins & 0x7f) == 0x67 || (ins & 0x7f) == 0x6f) && ((ins >> 7) & 0x1f) == 1)
+		return true;
+	const uint16_t c = h[-1];
+	return ((c & 0xf07f) == 0x9002 && (c & 0x0f80)) || (c & 0xe003) == 0x2001;
+}
+
+/* The program's return address of the BIOS call that faulted: ra if the BIOS function had not
+ * saved it yet, else the first return address into the program found going up its stack. */
+static uint32_t IRAM_ATTR find_caller(const proc_t *p, const RvExcFrame *f)
+{
+	if (is_return_addr(p, f->ra))
+		return f->ra;
+	const uint32_t lo = (uint32_t)p->stack + STACK_PAD, hi = lo + p->stack_size;
+	uint32_t sp = f->sp & ~3u;
+	if (sp < lo || sp >= hi)
+		return 0;
+	for (int n = 0; n < 2048 && sp < hi; n++, sp += 4) {
+		const uint32_t v = *(const uint32_t *)sp;
+		if (is_return_addr(p, v))
+			return v;
+	}
+	return 0;
+}
+
+/* a fault in BIOS code running in the program's task: safe to end the program there? */
+static bool IRAM_ATTR bios_call_recoverable(const proc_t *p, const RvExcFrame *f)
+{
+	return !xPortInIsrContext() && (f->mstatus & (1u << 7)) /* MPIE: interrupts were enabled */ &&
+	       xTaskGetSchedulerState() == taskSCHEDULER_RUNNING && !p->held_overflow;
+}
+
 void __real_xt_unhandled_exception(void *frame);
 
 void IRAM_ATTR __wrap_xt_unhandled_exception(void *frame)
@@ -566,6 +628,12 @@ void IRAM_ATTR __wrap_xt_unhandled_exception(void *frame)
 		redirect_audio(p, f, cause);
 		return;
 	}
+	if (p && !p->faulted && p->task == xTaskGetCurrentTaskHandle() && bios_call_recoverable(p, f)) {
+		p->fault_in_bios = true;
+		p->fault_caller = find_caller(p, f);
+		redirect(p, f, 1);
+		return;
+	}
 	__real_xt_unhandled_exception(frame);
 }
 
@@ -581,9 +649,10 @@ void IRAM_ATTR __wrap_panicHandler(void *frame)
 	const uint32_t core = xPortGetCoreID();
 	proc_t *p = (proc_t *)pvTaskGetThreadLocalStoragePointer(NULL, TLS_INDEX);
 	/* the assist-debug interrupt reaches both cores: the one whose guard did not fire leaves
-	 * it to the other (which handles a program's overflow, or panics for a BIOS task) */
-	if (f->mcause == ETS_ASSIST_DEBUG_INUM && !assist_debug_hal_is_sp_ovf_fired(core) &&
-	    assist_debug_hal_is_sp_ovf_fired(core ^ 1))
+	 * it to the other (which handles a program's overflow, or panics for a BIOS task). The
+	 * other core may already have handled and cleared it by the time this one looks: then
+	 * neither guard shows as fired, and there is nothing left to do either. */
+	if (f->mcause == ETS_ASSIST_DEBUG_INUM && !assist_debug_hal_is_sp_ovf_fired(core))
 		return;
 	/* p comes from the TLS of the task this core runs (the task handle query does not answer
 	 * the same inside this interrupt) */
@@ -603,6 +672,106 @@ void IRAM_ATTR __wrap_panicHandler(void *frame)
 		return;
 	}
 	__real_panicHandler(frame);
+}
+
+/* ---------------- mutexes held by a program's task ---------------- */
+
+/* the process whose main task is running (not its audio task, not a BIOS task) */
+static inline IRAM_ATTR proc_t *task_proc(void)
+{
+	if (xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED)
+		return NULL;
+	proc_t *p = (proc_t *)pvTaskGetThreadLocalStoragePointer(NULL, TLS_INDEX);
+	return p && p->task == xTaskGetCurrentTaskHandle() ? p : NULL;
+}
+
+static void IRAM_ATTR held_add(proc_t *p, QueueHandle_t q, bool rec)
+{
+	if (xQueueGetMutexHolder(q) != p->task)
+		return;   /* a semaphore or a queue, not a mutex */
+	for (int i = 0; i < p->nheld; i++)
+		if (p->held[i] == q)
+			return;
+	if (p->nheld < MAX_HELD) {
+		p->held[p->nheld] = q;
+		p->held_rec[p->nheld] = rec;
+		p->nheld++;
+	} else {
+		p->held_overflow = true;
+	}
+}
+
+static void IRAM_ATTR held_drop(proc_t *p, QueueHandle_t q)
+{
+	if (xQueueGetMutexHolder(q) == p->task)
+		return;   /* still held (recursive) */
+	for (int i = 0; i < p->nheld; i++)
+		if (p->held[i] == q) {
+			p->nheld--;
+			for (int k = i; k < p->nheld; k++) {
+				p->held[k] = p->held[k + 1];
+				p->held_rec[k] = p->held_rec[k + 1];
+			}
+			return;
+		}
+}
+
+/* newest first; a recursive mutex as many times as it was taken */
+static void release_held(proc_t *p)
+{
+	while (p->nheld > 0) {
+		const int i = p->nheld - 1;
+		const QueueHandle_t q = p->held[i];
+		const bool rec = p->held_rec[i];
+		for (int k = 0; k < 1000 && xQueueGetMutexHolder(q) == p->task; k++)
+			if (rec)
+				xSemaphoreGiveRecursive(q);
+			else
+				xSemaphoreGive(q);
+		if (p->nheld > i && p->held[i] == q)
+			p->nheld = i;   /* not dropped by the give (it was not ours any more) */
+	}
+}
+
+BaseType_t __real_xQueueSemaphoreTake(QueueHandle_t q, TickType_t t);
+BaseType_t __real_xQueueTakeMutexRecursive(QueueHandle_t q, TickType_t t);
+BaseType_t __real_xQueueGenericSend(QueueHandle_t q, const void *item, TickType_t t, BaseType_t pos);
+BaseType_t __real_xQueueGiveMutexRecursive(QueueHandle_t q);
+
+BaseType_t IRAM_ATTR __wrap_xQueueSemaphoreTake(QueueHandle_t q, TickType_t t)
+{
+	const BaseType_t r = __real_xQueueSemaphoreTake(q, t);
+	proc_t *p;
+	if (r == pdPASS && (p = task_proc()))
+		held_add(p, q, false);
+	return r;
+}
+
+BaseType_t IRAM_ATTR __wrap_xQueueTakeMutexRecursive(QueueHandle_t q, TickType_t t)
+{
+	const BaseType_t r = __real_xQueueTakeMutexRecursive(q, t);
+	proc_t *p;
+	if (r == pdPASS && (p = task_proc()))
+		held_add(p, q, true);
+	return r;
+}
+
+BaseType_t IRAM_ATTR __wrap_xQueueGenericSend(QueueHandle_t q, const void *item, TickType_t t, BaseType_t pos)
+{
+	const BaseType_t r = __real_xQueueGenericSend(q, item, t, pos);
+	proc_t *p;
+	if ((p = task_proc()) && p->nheld)
+		held_drop(p, q);
+	return r;
+}
+
+BaseType_t IRAM_ATTR __wrap_xQueueGiveMutexRecursive(QueueHandle_t q)
+{
+	const BaseType_t r = __real_xQueueGiveMutexRecursive(q);
+	proc_t *p;
+	if ((p = task_proc()) && p->nheld)
+		held_drop(p, q);
+	return r;
 }
 
 /* the program in the foreground: the innermost one */

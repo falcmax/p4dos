@@ -197,7 +197,7 @@ The repository's programs (`programs/`, to be copied into `\P4DOS\BIN`):
 | `HELLO` | example program: arguments, files, memory |
 | `GFXDEMO [1-6] [file]` | graphics and sound demo (primitives, sprites, plasma, PPA, direct mode, sound; `6 file` plays a file with `snd_load`) |
 | `VIEW file\|*.JPG ...` | JPEG/PNG/BMP image viewer (Space/arrows, Home, I information, Esc) |
-| `CRASH NULL\|READ\|ILL\|JUMP\|STACK\|LOOP` | tests program protection |
+| `CRASH NULL\|READ\|ILL\|JUMP\|STACK\|CON\|FILE\|LOOP` | tests program protection (`CON`, `FILE [file]`: a bad pointer passed to the BIOS) |
 | `MTEST` | prints mouse events (Esc exits) |
 | `PING host [-n n] [-l bytes] [-w ms] [-t]` | ICMP echo as in Windows (4 times, 32 bytes; `-t` until Esc or Ctrl+C) with statistics |
 | `NSLOOKUP name ...` | the DNS server and the IPv4 address of each name |
